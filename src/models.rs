@@ -9,6 +9,22 @@ use std::time::Duration;
 pub const CONFIG_FILE: &str = "config.json";
 pub const MAX_VOLUME_STEPS: u8 = 120;
 
+/// Resolusi path `config.json` ramah mode portable `.exe`:
+/// - Jika `config.json` sudah ada di working directory (mis. saat `cargo run`), gunakan itu.
+/// - Jika tidak, simpan di samping file executable `ramp.exe` agar tetap aman saat dibuka via shortcut.
+pub fn config_file_path() -> PathBuf {
+    let cwd_cfg = PathBuf::from(CONFIG_FILE);
+    if cwd_cfg.exists() {
+        return cwd_cfg;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join(CONFIG_FILE);
+        }
+    }
+    cwd_cfg
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
 pub enum RepeatMode {
     Off,

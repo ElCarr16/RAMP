@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod audio;
 mod dsp;
@@ -13,12 +15,20 @@ use app::RampApp;
 use eframe::egui;
 use theme::load_multilingual_fonts;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/ramp_icon.png");
+
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("RAMP")
+        .with_inner_size([1180.0, 740.0])
+        .with_min_inner_size([900.0, 560.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("RAMP")
-            .with_inner_size([1180.0, 740.0])
-            .with_min_inner_size([900.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 

@@ -7,8 +7,9 @@ use crate::library::{
 use crate::library_views::{paint_zoom_toast, render_poweramp_categories, render_poweramp_tracks};
 use crate::lyrics::{load_lyrics_for_track, LyricsData};
 use crate::models::{
-    format_durasi, steps_to_volume, volume_to_steps, Config, DisplayRow, GroupCard, ListViewMode,
-    NavTab, NowPlayingMode, QualityTier, RepeatMode, SortBy, Track, CONFIG_FILE, MAX_VOLUME_STEPS,
+    config_file_path, format_durasi, steps_to_volume, volume_to_steps, Config, DisplayRow,
+    GroupCard, ListViewMode, NavTab, NowPlayingMode, QualityTier, RepeatMode, SortBy, Track,
+    MAX_VOLUME_STEPS,
 };
 use crate::playlist::{
     export_playlist_json, export_playlist_m3u8, import_playlist_file, LibraryMatcher,
@@ -139,7 +140,7 @@ impl RampApp {
         let meter = AudioMeter::new();
 
         let mut cfg = Config::default();
-        if let Ok(isi) = fs::read_to_string(CONFIG_FILE) {
+        if let Ok(isi) = fs::read_to_string(config_file_path()) {
             if let Ok(parsed) = serde_json::from_str::<Config>(&isi) {
                 cfg = parsed;
             }
@@ -272,7 +273,7 @@ impl RampApp {
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-            let _ = fs::write(CONFIG_FILE, json);
+            let _ = fs::write(config_file_path(), json);
         }
     }
 
