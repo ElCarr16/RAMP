@@ -2,4 +2,5 @@
 /installer/output
 config.json
 config.txt
+library_cache.json
 

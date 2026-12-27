@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const CONFIG_FILE: &str = "config.json";
+pub const LIBRARY_CACHE_FILE: &str = "library_cache.json";
 pub const MAX_VOLUME_STEPS: u8 = 120;
 
 /// Resolusi path `config.json` untuk aplikasi Windows terinstal:
@@ -34,6 +35,15 @@ pub fn config_file_path() -> PathBuf {
         }
     }
     cwd_cfg
+}
+
+/// Lokasi file cache pustaka (`library_cache.json`) berdampingan dengan `config.json`
+pub fn library_cache_path() -> PathBuf {
+    let cfg = config_file_path();
+    cfg.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(LIBRARY_CACHE_FILE))
+        .unwrap_or_else(|| PathBuf::from(LIBRARY_CACHE_FILE))
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
@@ -138,7 +148,7 @@ impl SortBy {
     ];
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Serialize, Deserialize, Debug)]
 pub enum QualityTier {
     Standard = 0,
     HighQuality = 1,
@@ -250,7 +260,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Track {
     pub path: PathBuf,
     pub nama_file: String,

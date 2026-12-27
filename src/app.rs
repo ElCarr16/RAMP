@@ -1,15 +1,15 @@
 use crate::audio::{AudioMeter, MeterSource, SPECTRUM_BANDS};
 use crate::dsp::{DspConfig, DspHandle, EqPreset, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB};
 use crate::library::{
-    is_supported_audio_file, spawn_library_scan, spawn_now_playing_art, DecodedArt, ScanEvent,
-    ThumbCache,
+    is_supported_audio_file, load_library_cache, save_library_cache_async, spawn_library_scan,
+    spawn_now_playing_art, DecodedArt, ScanEvent, ThumbCache,
 };
 use crate::library_views::{paint_zoom_toast, render_poweramp_categories, render_poweramp_tracks};
 use crate::lyrics::{load_lyrics_for_track, LyricsData};
 use crate::models::{
-    config_file_path, format_durasi, steps_to_volume, volume_to_steps, Config, DisplayRow,
-    GroupCard, ListViewMode, NavTab, NowPlayingMode, QualityTier, RepeatMode, SortBy, Track,
-    MAX_VOLUME_STEPS,
+    config_file_path, format_durasi, library_cache_path, steps_to_volume, volume_to_steps, Config,
+    DisplayRow, GroupCard, ListViewMode, NavTab, NowPlayingMode, QualityTier, RepeatMode, SortBy,
+    Track, MAX_VOLUME_STEPS,
 };
 use crate::playlist::{
     export_playlist_json, export_playlist_m3u8, import_playlist_file, LibraryMatcher,
@@ -71,6 +71,11 @@ pub struct RampApp {
     lyrics_scroll_y: f32,
     lyrics_target_y: f32,
     lyrics_manual_until: f64,
+    lyric_anim_active: Option<usize>,
+    lyric_anim_prev: Option<usize>,
+    lyric_slide_t: f32,
+    lyric_slide_dir: f32,
+    lyric_focus_smooth: f32,
 
     // Kontrol Audio & Preferensi Tema (Dark / Light + Aksen)
     volume: f32,
@@ -199,6 +204,11 @@ impl RampApp {
             lyrics_scroll_y: 0.0,
             lyrics_target_y: 0.0,
             lyrics_manual_until: 0.0,
+            lyric_anim_active: None,
+            lyric_anim_prev: None,
+            lyric_slide_t: 1.0,
+            lyric_slide_dir: 1.0,
+            lyric_focus_smooth: -1.0,
             volume,
             muted: false,
             sedang_seek: None,
@@ -253,7 +263,19 @@ impl RampApp {
         };
 
         if !app.daftar_folder.is_empty() {
-            app.mulai_scan_async(ctx);
+            if let Some(cached_tracks) =
+                load_library_cache(&library_cache_path(), &app.daftar_folder)
+            {
+                app.terapkan_hasil_scan(cached_tracks, false);
+                app.status = format!(
+                    "{} lagu dimuat instan ({} Hi-Res, {} SQ) • Klik ↻ untuk pindai ulang",
+                    app.playlist.len(),
+                    app.hires_total,
+                    app.sq_total
+                );
+            } else {
+                app.mulai_scan_async(ctx);
+            }
         }
 
         app
@@ -416,6 +438,7 @@ impl RampApp {
         self.scan_rx = Some(spawn_library_scan(
             self.daftar_folder.clone(),
             self.extra_files.clone(),
+            self.playlist.clone(),
             ctx.clone(),
         ));
     }
@@ -436,7 +459,7 @@ impl RampApp {
             }
             if let Some(tracks) = finished_tracks {
                 self.scan_rx = None;
-                self.terapkan_hasil_scan(tracks);
+                self.terapkan_hasil_scan(tracks, true);
             }
         }
 
@@ -483,7 +506,7 @@ impl RampApp {
         self.thumb_cache.poll(ctx);
     }
 
-    fn terapkan_hasil_scan(&mut self, tracks: Vec<Track>) {
+    fn terapkan_hasil_scan(&mut self, tracks: Vec<Track>, save_cache: bool) {
         let active_path = self
             .index_aktif
             .and_then(|i| self.playlist.get(i))
@@ -492,6 +515,14 @@ impl RampApp {
         self.playlist = tracks;
         self.terapkan_sortir();
         self.hitung_statistik_kualitas();
+
+        if save_cache {
+            save_library_cache_async(
+                library_cache_path(),
+                self.daftar_folder.clone(),
+                self.playlist.clone(),
+            );
+        }
 
         self.index_aktif =
             active_path.and_then(|p| self.playlist.iter().position(|t| t.path == p));
@@ -1824,6 +1855,11 @@ impl RampApp {
                     self.lyrics_scroll_y = 0.0;
                     self.lyrics_target_y = 0.0;
                     self.lyrics_manual_until = 0.0;
+                    self.lyric_anim_active = None;
+                    self.lyric_anim_prev = None;
+                    self.lyric_slide_t = 1.0;
+                    self.lyric_slide_dir = 1.0;
+                    self.lyric_focus_smooth = -1.0;
 
                     self.recently_played.retain(|p| p != &track.path);
                     self.recently_played.insert(0, track.path.clone());
@@ -2254,6 +2290,36 @@ impl RampApp {
 
         if self.view_transition < 1.0 {
             self.view_transition = (self.view_transition + dt / 0.24).min(1.0);
+        }
+
+        // Animasi geser (slide + smooth focus) untuk lirik tersinkron
+        if self.lyrics.is_synced && !self.lyrics.is_empty() && self.index_aktif.is_some() {
+            let pos_sec = self
+                .sedang_seek
+                .unwrap_or_else(|| self.sink.get_pos().as_secs_f32());
+            let cur_idx = self.lyrics.active_line_index(pos_sec);
+            if cur_idx != self.lyric_anim_active {
+                self.lyric_slide_dir = match (self.lyric_anim_active, cur_idx) {
+                    (Some(old), Some(new)) if new < old => -1.0,
+                    (Some(_), None) => -1.0,
+                    _ => 1.0,
+                };
+                self.lyric_anim_prev = self.lyric_anim_active;
+                self.lyric_anim_active = cur_idx;
+                self.lyric_slide_t = 0.0;
+            }
+            if self.lyric_slide_t < 1.0 {
+                self.lyric_slide_t = (self.lyric_slide_t + dt / 0.44).min(1.0);
+            }
+            let target_focus = cur_idx.map(|i| i as f32).unwrap_or(-1.0);
+            let f_diff = target_focus - self.lyric_focus_smooth;
+            if f_diff.abs() < 0.004 || f_diff.abs() > 6.0 {
+                self.lyric_focus_smooth = target_focus;
+            } else {
+                self.lyric_focus_smooth += f_diff * (9.5 * dt).min(1.0);
+            }
+        } else {
+            self.lyric_slide_t = 1.0;
         }
 
         // Fade-in / fade-out halus untuk Glass Toast indikator zoom
@@ -2719,6 +2785,7 @@ impl RampApp {
                                             ui,
                                             right_w,
                                             active_lyric_idx,
+                                            pos_sec,
                                             pal,
                                         ) {
                                             switch_mode = Some(NowPlayingMode::Lyrics);
@@ -3245,10 +3312,58 @@ impl RampApp {
                                                         .map(|a| i < a)
                                                         .unwrap_or(false);
 
-                                                    let y_start = ui.cursor().top() - content_top;
+                                                    // Faktor fokus mulus (0.0 -> 1.0) untuk animasi geser horizontal, skala huruf, & cahaya kartu
+                                                    let raw_focus = if self.lyrics.is_synced {
+                                                        (1.0 - (i as f32 - self.lyric_focus_smooth)
+                                                            .abs())
+                                                        .clamp(0.0, 1.0)
+                                                    } else {
+                                                        0.0
+                                                    };
+                                                    let focus =
+                                                        raw_focus * raw_focus * (3.0 - 2.0 * raw_focus);
 
-                                                    let line_resp = if is_cur {
-                                                        let line_prog = line.time_sec.map(|t0| {
+                                                    let y_start = ui.cursor().top() - content_top;
+                                                    let slide_x = 10.0 * focus;
+                                                    let font_sz = 15.5 + 4.0 * focus;
+
+                                                    let inactive_col = if is_past {
+                                                        pal.lyric_past
+                                                    } else {
+                                                        pal.lyric_upcoming
+                                                    };
+                                                    let lerp_u8 = |a: u8, b: u8, t: f32| -> u8 {
+                                                        (a as f32 + (b as f32 - a as f32) * t)
+                                                            .round()
+                                                            .clamp(0.0, 255.0)
+                                                            as u8
+                                                    };
+                                                    let txt_col =
+                                                        egui::Color32::from_rgba_unmultiplied(
+                                                            lerp_u8(
+                                                                inactive_col.r(),
+                                                                pal.text_primary.r(),
+                                                                focus,
+                                                            ),
+                                                            lerp_u8(
+                                                                inactive_col.g(),
+                                                                pal.text_primary.g(),
+                                                                focus,
+                                                            ),
+                                                            lerp_u8(
+                                                                inactive_col.b(),
+                                                                pal.text_primary.b(),
+                                                                focus,
+                                                            ),
+                                                            lerp_u8(
+                                                                inactive_col.a(),
+                                                                pal.text_primary.a(),
+                                                                focus,
+                                                            ),
+                                                        );
+
+                                                    let line_prog = if is_cur {
+                                                        line.time_sec.map(|t0| {
                                                             let t1 = self
                                                                 .lyrics
                                                                 .next_timestamp_after(i)
@@ -3256,133 +3371,138 @@ impl RampApp {
                                                                 .max(t0 + 0.4);
                                                             ((pos_sec - t0) / (t1 - t0))
                                                                 .clamp(0.0, 1.0)
+                                                        })
+                                                    } else {
+                                                        None
+                                                    };
+
+                                                    let soft = self.accent.soft_bg(pal.mode);
+                                                    let bdr = self.accent.border_tint(pal.mode);
+                                                    let card_fill = if focus > 0.02 {
+                                                        egui::Color32::from_rgba_unmultiplied(
+                                                            soft.r(),
+                                                            soft.g(),
+                                                            soft.b(),
+                                                            ((soft.a() as f32) * focus).round()
+                                                                as u8,
+                                                        )
+                                                    } else {
+                                                        egui::Color32::TRANSPARENT
+                                                    };
+                                                    let card_stroke = if focus > 0.02 {
+                                                        egui::Stroke::new(
+                                                            1.0_f32,
+                                                            egui::Color32::from_rgba_unmultiplied(
+                                                                bdr.r(),
+                                                                bdr.g(),
+                                                                bdr.b(),
+                                                                ((bdr.a() as f32) * focus).round()
+                                                                    as u8,
+                                                            ),
+                                                        )
+                                                    } else {
+                                                        egui::Stroke::NONE
+                                                    };
+
+                                                    let row_frame = egui::Frame::none()
+                                                        .fill(card_fill)
+                                                        .stroke(card_stroke)
+                                                        .rounding(egui::Rounding::same(10.0))
+                                                        .inner_margin(egui::Margin {
+                                                            left: 12.0 + slide_x,
+                                                            right: 12.0,
+                                                            top: 6.0 + 4.0 * focus,
+                                                            bottom: 6.0 + 5.0 * focus,
+                                                        })
+                                                        .show(ui, |ui| {
+                                                            ui.set_width(
+                                                                (line_w - 24.0 - slide_x).max(80.0),
+                                                            );
+                                                            let mut rt =
+                                                                egui::RichText::new(&line.text)
+                                                                    .size(font_sz)
+                                                                    .color(txt_col);
+                                                            if focus > 0.45 {
+                                                                rt = rt.strong();
+                                                            }
+                                                            ui.add(egui::Label::new(rt).wrap());
                                                         });
 
-                                                        let card = egui::Frame::none()
-                                                            .fill(self.accent.soft_bg(pal.mode))
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0_f32,
-                                                                self.accent.border_tint(pal.mode),
-                                                            ))
-                                                            .rounding(egui::Rounding::same(10.0))
-                                                            .inner_margin(egui::Margin {
-                                                                left: 16.0,
-                                                                right: 12.0,
-                                                                top: 10.0,
-                                                                bottom: 11.0,
-                                                            })
-                                                            .show(ui, |ui| {
-                                                                ui.set_width(
-                                                                    (line_w - 28.0).max(80.0),
-                                                                );
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            &line.text,
-                                                                        )
-                                                                        .strong()
-                                                                        .size(19.5)
-                                                                        .color(pal.text_primary),
-                                                                    )
-                                                                    .wrap(),
-                                                                );
-                                                            });
-
-                                                        let r = card.response.rect;
+                                                    let r = row_frame.response.rect;
+                                                    if focus > 0.05 {
+                                                        let half_h =
+                                                            ((r.height() - 16.0).max(8.0) * 0.5)
+                                                                * focus;
                                                         let bar = egui::Rect::from_min_max(
                                                             egui::pos2(
                                                                 r.left() + 4.0,
-                                                                r.top() + 8.0,
+                                                                r.center().y - half_h,
                                                             ),
                                                             egui::pos2(
                                                                 r.left() + 7.5,
-                                                                r.bottom() - 8.0,
+                                                                r.center().y + half_h,
                                                             ),
                                                         );
                                                         ui.painter().rect_filled(
                                                             bar,
                                                             egui::Rounding::same(2.0),
+                                                            egui::Color32::from_rgba_unmultiplied(
+                                                                acc_fill.r(),
+                                                                acc_fill.g(),
+                                                                acc_fill.b(),
+                                                                (255.0 * focus).round() as u8,
+                                                            ),
+                                                        );
+                                                    }
+
+                                                    if let Some(p_val) = line_prog {
+                                                        let pw =
+                                                            (r.width() - 24.0).max(10.0) * p_val;
+                                                        let prog_r = egui::Rect::from_min_size(
+                                                            egui::pos2(
+                                                                r.left() + 12.0,
+                                                                r.bottom() - 3.0,
+                                                            ),
+                                                            egui::vec2(pw, 2.0),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            prog_r,
+                                                            egui::Rounding::same(1.0),
                                                             acc_fill,
                                                         );
+                                                    }
 
-                                                        if let Some(p_val) = line_prog {
-                                                            let pw =
-                                                                (r.width() - 24.0).max(10.0) * p_val;
-                                                            let prog_r = egui::Rect::from_min_size(
+                                                    let line_resp = row_frame
+                                                        .response
+                                                        .interact(egui::Sense::click());
+                                                    if !is_cur
+                                                        && line_resp.hovered()
+                                                        && line.time_sec.is_some()
+                                                    {
+                                                        ui.painter().rect(
+                                                            r,
+                                                            egui::Rounding::same(10.0),
+                                                            pal.glass_card_hover,
+                                                            egui::Stroke::new(
+                                                                1.0_f32,
+                                                                pal.glass_border,
+                                                            ),
+                                                        );
+                                                        if let Some(ts) = line.time_sec {
+                                                            ui.painter().text(
                                                                 egui::pos2(
-                                                                    r.left() + 12.0,
-                                                                    r.bottom() - 3.0,
+                                                                    r.right() - 8.0,
+                                                                    r.center().y,
                                                                 ),
-                                                                egui::vec2(pw, 2.0),
-                                                            );
-                                                            ui.painter().rect_filled(
-                                                                prog_r,
-                                                                egui::Rounding::same(1.0),
-                                                                acc_fill,
+                                                                egui::Align2::RIGHT_CENTER,
+                                                                format_durasi(
+                                                                    Duration::from_secs_f32(ts),
+                                                                ),
+                                                                egui::FontId::monospace(10.0),
+                                                                acc_txt,
                                                             );
                                                         }
-
-                                                        card.response.interact(egui::Sense::click())
-                                                    } else {
-                                                        let base_col = if is_past {
-                                                            pal.lyric_past
-                                                        } else {
-                                                            pal.lyric_upcoming
-                                                        };
-
-                                                        let row_frame = egui::Frame::none()
-                                                            .rounding(egui::Rounding::same(8.0))
-                                                            .inner_margin(egui::Margin::symmetric(
-                                                                12.0, 6.0,
-                                                            ))
-                                                            .show(ui, |ui| {
-                                                                ui.set_width(
-                                                                    (line_w - 24.0).max(80.0),
-                                                                );
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            &line.text,
-                                                                        )
-                                                                        .size(15.5)
-                                                                        .color(base_col),
-                                                                    )
-                                                                    .wrap(),
-                                                                );
-                                                            });
-
-                                                        let r = row_frame.response.rect;
-                                                        let click_r = row_frame
-                                                            .response
-                                                            .interact(egui::Sense::click());
-                                                        if click_r.hovered() && line.time_sec.is_some()
-                                                        {
-                                                            ui.painter().rect(
-                                                                r,
-                                                                egui::Rounding::same(8.0),
-                                                                pal.glass_card_hover,
-                                                                egui::Stroke::new(
-                                                                    1.0_f32,
-                                                                    pal.glass_border,
-                                                                ),
-                                                            );
-                                                            if let Some(ts) = line.time_sec {
-                                                                ui.painter().text(
-                                                                    egui::pos2(
-                                                                        r.right() - 8.0,
-                                                                        r.center().y,
-                                                                    ),
-                                                                    egui::Align2::RIGHT_CENTER,
-                                                                    format_durasi(
-                                                                        Duration::from_secs_f32(ts),
-                                                                    ),
-                                                                    egui::FontId::monospace(10.0),
-                                                                    acc_txt,
-                                                                );
-                                                            }
-                                                        }
-                                                        click_r
-                                                    };
+                                                    }
 
                                                     let y_end = ui.cursor().top() - content_top;
                                                     if is_cur {
@@ -4093,15 +4213,16 @@ impl RampApp {
         );
     }
 
-    /// Pratinjau mini lirik tersinkron langsung di panggung Cover (klik untuk buka Lirik penuh)
+    /// Pratinjau mini lirik tersinkron dengan animasi geser vertikal, cross-fade, & marquee halus
     fn render_np_mini_lyric_card(
         &self,
         ui: &mut egui::Ui,
         width: f32,
         active_line: Option<usize>,
+        pos_sec: f32,
         pal: &ThemePalette,
     ) -> bool {
-        let card_h = 56.0;
+        let card_h = 58.0;
         let (r, resp) = ui.allocate_exact_size(egui::vec2(width, card_h), egui::Sense::click());
         let p = ui.painter();
         let acc_fill = self.accent.fill_accent(pal.mode);
@@ -4126,40 +4247,144 @@ impl RampApp {
         );
         paint_glass_specular_top(p, r, 12.0, pal);
 
-        // Bar aksen vertikal kiri
-        let bar = egui::Rect::from_min_max(
+        // Progres waktu baris lirik aktif (0.0 -> 1.0)
+        let line_prog = active_line
+            .and_then(|i| {
+                let t0 = self.lyrics.lines.get(i)?.time_sec?;
+                let t1 = self
+                    .lyrics
+                    .next_timestamp_after(i)
+                    .unwrap_or(t0 + 4.0)
+                    .max(t0 + 0.5);
+                Some(((pos_sec - t0) / (t1 - t0)).clamp(0.0, 1.0))
+            })
+            .unwrap_or(0.0);
+
+        // Bar aksen vertikal kiri + progres isi halus
+        let bar_bg = egui::Rect::from_min_max(
             egui::pos2(r.left() + 6.0, r.top() + 10.0),
             egui::pos2(r.left() + 9.0, r.bottom() - 10.0),
         );
-        p.rect_filled(bar, egui::Rounding::same(1.5), acc_fill);
+        p.rect_filled(bar_bg, egui::Rounding::same(1.5), pal.track_rail);
+        let filled_h = (bar_bg.height() * (0.28 + 0.72 * line_prog)).min(bar_bg.height());
+        let bar_fg = egui::Rect::from_min_size(bar_bg.min, egui::vec2(3.0, filled_h));
+        p.rect_filled(bar_fg, egui::Rounding::same(1.5), acc_fill);
+
+        // Garis progres tipis mengalir di dasar kartu
+        if line_prog > 0.01 {
+            let sweep_w = (r.width() - 28.0).max(10.0) * line_prog;
+            let sweep_r = egui::Rect::from_min_size(
+                egui::pos2(r.left() + 14.0, r.bottom() - 2.5),
+                egui::vec2(sweep_w, 1.8),
+            );
+            p.rect_filled(
+                sweep_r,
+                egui::Rounding::same(1.0),
+                egui::Color32::from_rgba_unmultiplied(acc_fill.r(), acc_fill.g(), acc_fill.b(), 175),
+            );
+        }
 
         let cur_text = active_line
             .and_then(|i| self.lyrics.lines.get(i))
             .map(|l| l.text.as_str())
             .unwrap_or("♪  Instrumental / Intro...");
+        let prev_text = self
+            .lyric_anim_prev
+            .and_then(|i| self.lyrics.lines.get(i))
+            .map(|l| l.text.as_str());
         let next_text = match active_line {
             Some(i) => self.lyrics.lines.get(i + 1).map(|l| l.text.as_str()),
             None => self.lyrics.lines.first().map(|l| l.text.as_str()),
         }
         .unwrap_or("Klik untuk melihat lirik penuh");
 
-        let clip = p.with_clip_rect(egui::Rect::from_min_max(
+        let text_clip_rect = egui::Rect::from_min_max(
             egui::pos2(r.left() + 16.0, r.top() + 4.0),
-            egui::pos2(r.right() - 56.0, r.bottom() - 4.0),
-        ));
-        clip.text(
-            egui::pos2(r.left() + 18.0, r.top() + 19.0),
-            egui::Align2::LEFT_CENTER,
-            cur_text,
-            egui::FontId::proportional(13.5),
-            pal.text_primary,
+            egui::pos2(r.right() - 62.0, r.bottom() - 5.0),
+        );
+        let clip = p.with_clip_rect(text_clip_rect);
+        let avail_text_w = (text_clip_rect.width() - 4.0).max(40.0);
+
+        // Cubic ease-out untuk animasi geser vertikal yang halus & organik
+        let t = self.lyric_slide_t.clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let dir = self.lyric_slide_dir;
+
+        let base_cur_y = r.top() + 20.0;
+        let base_next_y = r.bottom() - 16.0;
+        let base_x = r.left() + 18.0;
+
+        let font_cur = egui::FontId::proportional(13.5);
+        let font_next = egui::FontId::proportional(11.0);
+
+        // Baris lama bergeser keluar ke atas & memudar halus selama transisi
+        if t < 0.99 {
+            if let Some(pt) = prev_text {
+                if pt != cur_text {
+                    let prev_y = base_cur_y - dir * 18.0 * ease;
+                    let prev_alpha = ((1.0 - ease) * 230.0).round().clamp(0.0, 255.0) as u8;
+                    let prev_col = egui::Color32::from_rgba_unmultiplied(
+                        pal.text_primary.r(),
+                        pal.text_primary.g(),
+                        pal.text_primary.b(),
+                        prev_alpha,
+                    );
+                    clip.text(
+                        egui::pos2(base_x, prev_y),
+                        egui::Align2::LEFT_CENTER,
+                        pt,
+                        font_cur.clone(),
+                        prev_col,
+                    );
+                }
+            }
+        }
+
+        // Hitung geser horizontal (marquee lembut) jika teks baris aktif lebih lebar dari kartu
+        let galley = ui.fonts(|f| f.layout_no_wrap(cur_text.to_string(), font_cur.clone(), pal.text_primary));
+        let overflow_x = (galley.size().x - avail_text_w).max(0.0);
+        let scroll_x = if overflow_x > 4.0 {
+            let norm = ((line_prog - 0.14) / 0.72).clamp(0.0, 1.0);
+            let smooth_m = norm * norm * (3.0 - 2.0 * norm);
+            overflow_x * smooth_m
+        } else {
+            0.0
+        };
+
+        // Baris aktif baru meluncur masuk dari bawah (atau atas saat mundur) + fade-in
+        let cur_y = base_cur_y + dir * 18.0 * (1.0 - ease);
+        let cur_alpha = ((0.15 + 0.85 * ease) * 255.0).round().clamp(0.0, 255.0) as u8;
+        let cur_col = egui::Color32::from_rgba_unmultiplied(
+            pal.text_primary.r(),
+            pal.text_primary.g(),
+            pal.text_primary.b(),
+            cur_alpha,
         );
         clip.text(
-            egui::pos2(r.left() + 18.0, r.bottom() - 15.0),
+            egui::pos2(base_x - scroll_x, cur_y),
+            egui::Align2::LEFT_CENTER,
+            cur_text,
+            font_cur,
+            cur_col,
+        );
+
+        // Baris berikutnya ikut meluncur lembut di bawahnya
+        let next_y = base_next_y + dir * 11.0 * (1.0 - ease);
+        let next_alpha = ((0.25 + 0.75 * ease) * pal.text_muted.a() as f32)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        let next_col = egui::Color32::from_rgba_unmultiplied(
+            pal.text_muted.r(),
+            pal.text_muted.g(),
+            pal.text_muted.b(),
+            next_alpha,
+        );
+        clip.text(
+            egui::pos2(base_x, next_y),
             egui::Align2::LEFT_CENTER,
             next_text,
-            egui::FontId::proportional(11.0),
-            pal.text_muted,
+            font_next,
+            next_col,
         );
 
         p.text(
@@ -5507,6 +5732,7 @@ impl eframe::App for RampApp {
         let any_animating = self.bg_fade < 1.0
             || self.art_fade < 1.0
             || self.view_transition < 1.0
+            || self.lyric_slide_t < 1.0
             || (self.view_zoom_visual - self.list_view_mode.index() as f32).abs() > 0.005
             || self.zoom_toast_alpha > 0.01
             || (!is_playing && (self.seek_wave_amp > 0.01 || self.vinyl_arm_pos > 0.01))
@@ -6337,6 +6563,7 @@ impl eframe::App for RampApp {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
@@ -6359,6 +6586,36 @@ impl eframe::App for RampApp {
                                                         {
                                                             self.tambah_folder(ctx, folder);
                                                         }
+                                                    }
+
+                                                    let is_scanning = self.scan_rx.is_some();
+                                                    if ui
+                                                        .add_enabled(
+                                                            !is_scanning
+                                                                && !self.daftar_folder.is_empty(),
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if is_scanning {
+                                                                    "..."
+                                                                } else {
+                                                                    "↻"
+                                                                })
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(pal.text_secondary),
+                                                            )
+                                                            .fill(pal.glass_card)
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                pal.glass_border,
+                                                            ))
+                                                            .rounding(egui::Rounding::same(10.0)),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Pindai ulang folder pustaka (hanya file baru/berubah)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.mulai_scan_async(ctx);
                                                     }
                                                 },
                                             );

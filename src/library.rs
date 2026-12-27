@@ -2,6 +2,7 @@ use crate::models::{format_durasi, QualityTier, Track};
 use eframe::egui;
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -185,26 +186,103 @@ pub fn baca_metadata(path: &Path) -> Track {
     }
 }
 
+const LIBRARY_CACHE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct LibraryCacheData {
+    version: u32,
+    folders: Vec<PathBuf>,
+    tracks: Vec<Track>,
+}
+
+/// Memuat cache metadata pustaka secara instan saat aplikasi dibuka (tanpa scan ulang disk)
+pub fn load_library_cache(cache_path: &Path, expected_folders: &[PathBuf]) -> Option<Vec<Track>> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let parsed: LibraryCacheData = serde_json::from_str(&raw).ok()?;
+    if parsed.version != LIBRARY_CACHE_VERSION || parsed.tracks.is_empty() {
+        return None;
+    }
+    let expected: HashSet<&PathBuf> = expected_folders.iter().collect();
+    let cached: HashSet<&PathBuf> = parsed.folders.iter().collect();
+    if expected != cached {
+        return None;
+    }
+    Some(parsed.tracks)
+}
+
+/// Menyimpan cache metadata pustaka di background thread agar UI tetap mulus
+pub fn save_library_cache_async(cache_path: PathBuf, folders: Vec<PathBuf>, tracks: Vec<Track>) {
+    thread::spawn(move || {
+        let data = LibraryCacheData {
+            version: LIBRARY_CACHE_VERSION,
+            folders,
+            tracks,
+        };
+        if let Ok(json) = serde_json::to_string(&data) {
+            if let Some(parent) = cache_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            let _ = fs::write(cache_path, json);
+        }
+    });
+}
+
+fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
+    let m = fs::metadata(path).ok()?;
+    let created = m
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((m.len(), created.max(modified)))
+}
+
 pub enum ScanEvent {
     Progress(usize),
     Finished(Vec<Track>),
 }
 
-/// Memindai semua folder secara asynchronous di background thread agar UI tidak pernah freeze
+/// Memindai semua folder secara asynchronous & inkremental di background thread:
+/// file yang ukuran & timestamp-nya tidak berubah akan langsung memakai metadata cache!
 pub fn spawn_library_scan(
     folders: Vec<PathBuf>,
     extra_files: Vec<PathBuf>,
+    existing_tracks: Vec<Track>,
     ctx: egui::Context,
 ) -> Receiver<ScanEvent> {
     let (tx, rx) = mpsc::channel();
 
     thread::spawn(move || {
+        let mut cached_map: HashMap<PathBuf, Track> = existing_tracks
+            .into_iter()
+            .map(|t| (t.path.clone(), t))
+            .collect();
         let mut sudah_ada = HashSet::new();
         let mut daftar_lagu = Vec::new();
 
+        let mut resolve_track = |path_buf: &PathBuf| -> Track {
+            if let Some((size, stamp)) = file_fingerprint(path_buf) {
+                if let Some(existing) = cached_map.get(path_buf) {
+                    if existing.file_size == size && existing.date_added == stamp {
+                        return cached_map.remove(path_buf).unwrap();
+                    }
+                }
+            }
+            baca_metadata(path_buf)
+        };
+
         for file in extra_files {
             if is_supported_audio_file(&file) && sudah_ada.insert(file.clone()) {
-                daftar_lagu.push(baca_metadata(&file));
+                daftar_lagu.push(resolve_track(&file));
             }
         }
 
@@ -217,8 +295,8 @@ pub fn spawn_library_scan(
                 if is_supported_audio_file(path) {
                     let path_buf = path.to_path_buf();
                     if sudah_ada.insert(path_buf.clone()) {
-                        daftar_lagu.push(baca_metadata(&path_buf));
-                        if daftar_lagu.len() % 25 == 0 {
+                        daftar_lagu.push(resolve_track(&path_buf));
+                        if daftar_lagu.len() % 40 == 0 {
                             let _ = tx.send(ScanEvent::Progress(daftar_lagu.len()));
                             ctx.request_repaint();
                         }
