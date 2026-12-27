@@ -1,0 +1,464 @@
+use crate::models::{format_durasi, QualityTier, Track};
+use eframe::egui;
+use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
+use lofty::probe::Probe;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
+use walkdir::WalkDir;
+
+pub const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp3", "flac", "wav", "ogg"];
+
+pub fn is_supported_audio_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| SUPPORTED_EXTENSIONS.contains(&e.to_lowercase().as_str()))
+            .unwrap_or(false)
+}
+
+fn classify_quality(
+    format_audio: &str,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u8>,
+    bitrate: Option<u32>,
+) -> QualityTier {
+    let is_lossless = matches!(format_audio, "FLAC" | "WAV" | "AIFF" | "ALAC" | "DSF" | "DFF");
+    if is_lossless {
+        if sample_rate.unwrap_or(0) > 44_100 || bit_depth.unwrap_or(0) >= 24 {
+            QualityTier::HiRes
+        } else {
+            QualityTier::Lossless
+        }
+    } else if bitrate.unwrap_or(0) >= 256 || sample_rate.unwrap_or(0) >= 48_000 {
+        QualityTier::HighQuality
+    } else {
+        QualityTier::Standard
+    }
+}
+
+pub fn baca_metadata(path: &Path) -> Track {
+    let nama_file = path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Unknown")
+        .to_string();
+
+    let format_audio = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("AUDIO")
+        .to_uppercase();
+
+    let folder_induk = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("Lainnya")
+        .to_string();
+
+    let (file_size, date_added) = match fs::metadata(path) {
+        Ok(m) => {
+            let created = m
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            (m.len(), created.max(modified))
+        }
+        Err(_) => (0, 0),
+    };
+
+    let mut judul = nama_file.clone();
+    let mut artis = "Unknown Artist".to_string();
+    let mut album = "Unknown Album".to_string();
+    let mut genre = "Unknown Genre".to_string();
+    let mut tahun = None;
+    let mut track_number = None;
+    let mut durasi = Duration::ZERO;
+    let mut sample_rate = None;
+    let mut bit_depth = None;
+    let mut bitrate = None;
+    let mut channels = None;
+
+    if let Ok(probe) = Probe::open(path) {
+        if let Ok(tagged_file) = probe.read() {
+            let props = tagged_file.properties();
+            durasi = props.duration();
+            sample_rate = props.sample_rate();
+            bit_depth = props.bit_depth();
+            bitrate = props.audio_bitrate().or_else(|| props.overall_bitrate());
+            channels = props.channels();
+
+            if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
+                if let Some(t) = tag.title() {
+                    if !t.trim().is_empty() {
+                        judul = t.into_owned();
+                    }
+                }
+                if let Some(a) = tag.artist() {
+                    if !a.trim().is_empty() {
+                        artis = a.into_owned();
+                    }
+                }
+                if let Some(alb) = tag.album() {
+                    if !alb.trim().is_empty() {
+                        album = alb.into_owned();
+                    }
+                }
+                if let Some(g) = tag.genre() {
+                    if !g.trim().is_empty() {
+                        genre = g.into_owned();
+                    }
+                }
+                tahun = tag.year();
+                track_number = tag.track();
+            }
+        }
+    }
+
+    let quality = classify_quality(&format_audio, sample_rate, bit_depth, bitrate);
+
+    let judul_low = judul.to_lowercase();
+    let artis_low = artis.to_lowercase();
+    let album_low = album.to_lowercase();
+    let genre_low = genre.to_lowercase();
+    let nama_file_low = nama_file.to_lowercase();
+    let search_key = format!(
+        "{} {} {} {} {} {}",
+        judul_low,
+        artis_low,
+        album_low,
+        genre_low,
+        folder_induk.to_lowercase(),
+        format_audio.to_lowercase()
+    );
+    let durasi_str = format_durasi(durasi);
+
+    let tech_spec_short = match (bit_depth, sample_rate, bitrate) {
+        (Some(bd), Some(sr), _) => format!("{} {}/{:.1}k", format_audio, bd, sr as f32 / 1000.0),
+        (None, Some(sr), Some(br)) if br > 0 => {
+            format!("{} {}k / {:.1}kHz", format_audio, br, sr as f32 / 1000.0)
+        }
+        (None, Some(sr), _) => format!("{} {:.1}kHz", format_audio, sr as f32 / 1000.0),
+        (_, _, Some(br)) if br > 0 => format!("{} {}kbps", format_audio, br),
+        _ => format_audio.clone(),
+    };
+
+    Track {
+        path: path.to_path_buf(),
+        nama_file,
+        format_audio,
+        folder_induk,
+        judul,
+        artis,
+        album,
+        genre,
+        tahun,
+        track_number,
+        durasi,
+        sample_rate,
+        bit_depth,
+        bitrate,
+        channels,
+        file_size,
+        date_added,
+        quality,
+        search_key,
+        judul_low,
+        artis_low,
+        album_low,
+        nama_file_low,
+        durasi_str,
+        tech_spec_short,
+    }
+}
+
+pub enum ScanEvent {
+    Progress(usize),
+    Finished(Vec<Track>),
+}
+
+/// Memindai semua folder secara asynchronous di background thread agar UI tidak pernah freeze
+pub fn spawn_library_scan(
+    folders: Vec<PathBuf>,
+    extra_files: Vec<PathBuf>,
+    ctx: egui::Context,
+) -> Receiver<ScanEvent> {
+    let (tx, rx) = mpsc::channel();
+
+    thread::spawn(move || {
+        let mut sudah_ada = HashSet::new();
+        let mut daftar_lagu = Vec::new();
+
+        for file in extra_files {
+            if is_supported_audio_file(&file) && sudah_ada.insert(file.clone()) {
+                daftar_lagu.push(baca_metadata(&file));
+            }
+        }
+
+        for folder in &folders {
+            if !folder.is_dir() {
+                continue;
+            }
+            for entry in WalkDir::new(folder).into_iter().filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if is_supported_audio_file(path) {
+                    let path_buf = path.to_path_buf();
+                    if sudah_ada.insert(path_buf.clone()) {
+                        daftar_lagu.push(baca_metadata(&path_buf));
+                        if daftar_lagu.len() % 25 == 0 {
+                            let _ = tx.send(ScanEvent::Progress(daftar_lagu.len()));
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = tx.send(ScanEvent::Finished(daftar_lagu));
+        ctx.request_repaint();
+    });
+
+    rx
+}
+
+/// Hasil decode artwork di background thread
+pub struct DecodedArt {
+    pub path: PathBuf,
+    pub cover: Option<egui::ColorImage>,
+    pub bg_blur: Option<egui::ColorImage>,
+    pub dominant_color: Option<egui::Color32>,
+}
+
+/// Memuat cover resolusi tinggi & ambient blur secara non-blocking
+pub fn spawn_now_playing_art(path: PathBuf, ctx: egui::Context) -> Receiver<DecodedArt> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (cover, bg_blur, dominant_color) = decode_cover_and_blur(&path);
+        let _ = tx.send(DecodedArt {
+            path,
+            cover,
+            bg_blur,
+            dominant_color,
+        });
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn extract_dominant_color(rgba: &image::RgbaImage) -> Option<egui::Color32> {
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut weight_sum = 0.0_f64;
+
+    let mut fallback_r = 0.0_f64;
+    let mut fallback_g = 0.0_f64;
+    let mut fallback_b = 0.0_f64;
+    let mut fallback_n = 0.0_f64;
+
+    for (idx, px) in rgba.pixels().enumerate() {
+        if idx % 3 != 0 || px[3] < 160 {
+            continue;
+        }
+        let r = px[0] as f64 / 255.0;
+        let g = px[1] as f64 / 255.0;
+        let b = px[2] as f64 / 255.0;
+
+        fallback_r += r;
+        fallback_g += g;
+        fallback_b += b;
+        fallback_n += 1.0;
+
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = if max_c > 0.001 {
+            (max_c - min_c) / max_c
+        } else {
+            0.0
+        };
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+        if lum > 0.10 && lum < 0.90 && sat > 0.14 {
+            let w = (sat * sat + 0.15) * (1.0 - (lum - 0.52).abs() * 1.15).max(0.2);
+            sum_r += r * w;
+            sum_g += g * w;
+            sum_b += b * w;
+            weight_sum += w;
+        }
+    }
+
+    let (mut r, mut g, mut b) = if weight_sum > 0.01 {
+        (sum_r / weight_sum, sum_g / weight_sum, sum_b / weight_sum)
+    } else if fallback_n > 0.0 {
+        (
+            fallback_r / fallback_n,
+            fallback_g / fallback_n,
+            fallback_b / fallback_n,
+        )
+    } else {
+        return None;
+    };
+
+    // Sedikit tingkatkan saturasi & jaga kecerahan agar glow kaca tampak hidup & elegan
+    let avg = (r + g + b) / 3.0;
+    let boost = 1.28;
+    r = (avg + (r - avg) * boost).clamp(0.0, 1.0);
+    g = (avg + (g - avg) * boost).clamp(0.0, 1.0);
+    b = (avg + (b - avg) * boost).clamp(0.0, 1.0);
+
+    let max_c = r.max(g).max(b);
+    if max_c < 0.42 && max_c > 0.01 {
+        let scale = 0.48 / max_c;
+        r = (r * scale).min(1.0);
+        g = (g * scale).min(1.0);
+        b = (b * scale).min(1.0);
+    }
+
+    Some(egui::Color32::from_rgb(
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    ))
+}
+
+fn decode_cover_and_blur(
+    path: &Path,
+) -> (
+    Option<egui::ColorImage>,
+    Option<egui::ColorImage>,
+    Option<egui::Color32>,
+) {
+    let Ok(probe) = Probe::open(path) else {
+        return (None, None, None);
+    };
+    let Ok(tagged_file) = probe.read() else {
+        return (None, None, None);
+    };
+    let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) else {
+        return (None, None, None);
+    };
+    let Some(picture) = tag.pictures().first() else {
+        return (None, None, None);
+    };
+    let Ok(img) = image::load_from_memory(picture.data()) else {
+        return (None, None, None);
+    };
+
+    let sharp = img.thumbnail(512, 512).to_rgba8();
+    let sharp_img = egui::ColorImage::from_rgba_unmultiplied(
+        [sharp.width() as usize, sharp.height() as usize],
+        sharp.as_raw(),
+    );
+
+    let small = img.resize_exact(96, 96, image::imageops::FilterType::Triangle);
+    let dominant = extract_dominant_color(&small.to_rgba8());
+    let blurred = small.blur(10.0).to_rgba8();
+    let bg_img = egui::ColorImage::from_rgba_unmultiplied([96, 96], blurred.as_raw());
+
+    (Some(sharp_img), Some(bg_img), dominant)
+}
+
+fn decode_thumbnail(path: &Path) -> Option<egui::ColorImage> {
+    let probe = Probe::open(path).ok()?;
+    let tagged_file = probe.read().ok()?;
+    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())?;
+    let picture = tag.pictures().first()?;
+    let img = image::load_from_memory(picture.data()).ok()?;
+    let thumb = img
+        .resize_to_fill(160, 160, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [thumb.width() as usize, thumb.height() as usize],
+        thumb.as_raw(),
+    ))
+}
+
+/// Cache thumbnail album asynchronous dengan kapasitas terbatas agar hemat RAM & 0-stutter
+pub struct ThumbCache {
+    req_tx: Sender<PathBuf>,
+    res_rx: Receiver<(PathBuf, Option<egui::ColorImage>)>,
+    pending: HashSet<PathBuf>,
+    loaded: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    order: Vec<PathBuf>,
+    max_entries: usize,
+}
+
+impl ThumbCache {
+    pub fn new(ctx: egui::Context, max_entries: usize) -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
+        let (res_tx, res_rx) = mpsc::channel::<(PathBuf, Option<egui::ColorImage>)>();
+
+        thread::spawn(move || {
+            while let Ok(path) = req_rx.recv() {
+                let img = decode_thumbnail(&path);
+                if res_tx.send((path, img)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+
+        Self {
+            req_tx,
+            res_rx,
+            pending: HashSet::new(),
+            loaded: HashMap::new(),
+            order: Vec::new(),
+            max_entries,
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let mut count = 0;
+        while count < 8 {
+            let Ok((path, maybe_img)) = self.res_rx.try_recv() else {
+                break;
+            };
+            self.pending.remove(&path);
+            let tex = maybe_img.map(|img| {
+                ctx.load_texture(
+                    format!("thumb_{}", path.display()),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+
+            if !self.loaded.contains_key(&path) {
+                if self.order.len() >= self.max_entries {
+                    if let Some(oldest) = self.order.first().cloned() {
+                        self.order.remove(0);
+                        self.loaded.remove(&oldest);
+                    }
+                }
+                self.order.push(path.clone());
+            }
+            self.loaded.insert(path, tex);
+            count += 1;
+        }
+    }
+
+    pub fn get_or_request(&mut self, path: &Path) -> Option<&egui::TextureHandle> {
+        if let Some(entry) = self.loaded.get(path) {
+            return entry.as_ref();
+        }
+        if !self.pending.contains(path) && self.pending.len() < 36 {
+            let pb = path.to_path_buf();
+            self.pending.insert(pb.clone());
+            let _ = self.req_tx.send(pb);
+        }
+        None
+    }
+}
