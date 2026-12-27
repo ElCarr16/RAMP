@@ -318,6 +318,12 @@ pub struct Track {
     pub file_size: u64,
     pub date_added: u64,
     pub quality: QualityTier,
+    #[serde(default)]
+    pub rg_track_gain: Option<f32>,
+    #[serde(default)]
+    pub rg_album_gain: Option<f32>,
+    #[serde(default)]
+    pub rg_track_peak: Option<f32>,
     // Pre-computed lowercase keys untuk performa sortir & pencarian instan
     pub search_key: String,
     pub judul_low: String,
@@ -356,6 +362,24 @@ impl Track {
         }
 
         parts.join("  •  ")
+    }
+
+    /// Hitung kompensasi ReplayGain (dB) sesuai mode (Off/Track/Album) dengan anti-clipping peak
+    pub fn effective_replay_gain_db(&self, mode: crate::dsp::ReplayGainMode) -> f32 {
+        let raw_db = match mode {
+            crate::dsp::ReplayGainMode::Off => return 0.0,
+            crate::dsp::ReplayGainMode::Track => self.rg_track_gain.or(self.rg_album_gain),
+            crate::dsp::ReplayGainMode::Album => self.rg_album_gain.or(self.rg_track_gain),
+        }
+        .unwrap_or(0.0);
+
+        if let Some(peak) = self.rg_track_peak {
+            if peak > 0.001 {
+                let max_safe_db = -20.0 * peak.log10();
+                return raw_db.min(max_safe_db).clamp(-18.0, 12.0);
+            }
+        }
+        raw_db.clamp(-18.0, 12.0)
     }
 
     pub fn file_size_str(&self) -> String {

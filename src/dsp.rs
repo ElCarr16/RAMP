@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 10;
@@ -82,8 +82,57 @@ impl EqPreset {
     }
 }
 
+/// Mode ReplayGain untuk menyamakan kenyaringan antar lagu/album
+#[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
+pub enum ReplayGainMode {
+    Off,
+    Track,
+    Album,
+}
+
+impl Default for ReplayGainMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+impl ReplayGainMode {
+    pub const ALL: [ReplayGainMode; 3] = [
+        ReplayGainMode::Off,
+        ReplayGainMode::Track,
+        ReplayGainMode::Album,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ReplayGainMode::Off => "Off",
+            ReplayGainMode::Track => "Track",
+            ReplayGainMode::Album => "Album",
+        }
+    }
+}
+
+/// Profil EQ kustom per IEM / Headphone / Speaker yang disimpan pengguna
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct CustomEqProfile {
+    pub name: String,
+    pub bands_db: [f32; EQ_BANDS],
+    pub preamp_db: f32,
+}
+
+impl Default for CustomEqProfile {
+    fn default() -> Self {
+        Self {
+            name: "Profil Saya".to_string(),
+            bands_db: [0.0; EQ_BANDS],
+            preamp_db: 0.0,
+        }
+    }
+}
+
 /// Konfigurasi DSP & Equalizer 10-band yang disimpan di `config.json`
-#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct DspConfig {
     pub enabled: bool,
@@ -92,6 +141,9 @@ pub struct DspConfig {
     pub preamp_db: f32,
     /// Keseimbangan kanal stereo: -1.0 (Kiri penuh), 0.0 (Tengah), +1.0 (Kanan penuh)
     pub balance: f32,
+    pub replay_gain: ReplayGainMode,
+    pub custom_profiles: Vec<CustomEqProfile>,
+    pub active_profile_name: Option<String>,
 }
 
 impl Default for DspConfig {
@@ -102,6 +154,9 @@ impl Default for DspConfig {
             bands_db: [0.0; EQ_BANDS],
             preamp_db: 0.0,
             balance: 0.0,
+            replay_gain: ReplayGainMode::Off,
+            custom_profiles: Vec::new(),
+            active_profile_name: None,
         }
     }
 }
@@ -109,8 +164,19 @@ impl Default for DspConfig {
 impl DspConfig {
     pub fn apply_preset(&mut self, preset: EqPreset) {
         self.preset = preset;
+        self.active_profile_name = None;
         if preset != EqPreset::Custom {
             self.bands_db = preset.gains();
+        }
+    }
+
+    pub fn apply_custom_profile(&mut self, idx: usize) {
+        if let Some(p) = self.custom_profiles.get(idx) {
+            self.preset = EqPreset::Custom;
+            self.bands_db = p.bands_db;
+            self.preamp_db = p.preamp_db;
+            self.active_profile_name = Some(p.name.clone());
+            self.enabled = true;
         }
     }
 
@@ -149,6 +215,7 @@ impl DspConfig {
 pub struct DspHandle {
     params: Arc<Mutex<DspConfig>>,
     revision: Arc<AtomicU64>,
+    track_rg_bits: Arc<AtomicU32>,
 }
 
 impl DspHandle {
@@ -156,6 +223,7 @@ impl DspHandle {
         Self {
             params: Arc::new(Mutex::new(initial)),
             revision: Arc::new(AtomicU64::new(1)),
+            track_rg_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
         }
     }
 
@@ -166,17 +234,27 @@ impl DspHandle {
         self.revision.fetch_add(1, Ordering::Release);
     }
 
+    pub fn set_track_replay_gain_db(&self, db: f32) {
+        self.track_rg_bits
+            .store(db.clamp(-18.0, 12.0).to_bits(), Ordering::Release);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn track_replay_gain_db(&self) -> f32 {
+        f32::from_bits(self.track_rg_bits.load(Ordering::Acquire))
+    }
+
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
 
     pub fn try_snapshot(&self) -> Option<DspConfig> {
-        self.params.try_lock().ok().map(|g| *g)
+        self.params.try_lock().ok().map(|g| g.clone())
     }
 
     pub fn snapshot(&self) -> DspConfig {
-        self.params.lock().map(|g| *g).unwrap_or_default()
+        self.params.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
@@ -265,6 +343,7 @@ pub struct DspProcessor {
     active_count: usize,
     passthrough: bool,
     preamp_lin: f32,
+    rg_lin: f32,
     bal_l: f32,
     bal_r: f32,
     state_l: [BiquadState; EQ_BANDS],
@@ -285,6 +364,7 @@ impl DspProcessor {
             active_count: 0,
             passthrough: true,
             preamp_lin: 1.0,
+            rg_lin: 1.0,
             bal_l: 1.0,
             bal_r: 1.0,
             state_l: [BiquadState::default(); EQ_BANDS],
@@ -330,6 +410,13 @@ impl DspProcessor {
 
     fn rebuild_coeffs(&mut self) {
         self.preamp_lin = 10.0_f32.powf(self.cfg.preamp_db.clamp(EQ_MIN_DB, EQ_MAX_DB) / 20.0);
+        let rg_db = if self.cfg.replay_gain != ReplayGainMode::Off {
+            self.handle.track_replay_gain_db()
+        } else {
+            0.0
+        };
+        self.rg_lin = 10.0_f32.powf(rg_db / 20.0);
+
         let b = self.cfg.balance.clamp(-1.0, 1.0);
         self.bal_l = if b > 0.0 { 1.0 - b } else { 1.0 };
         self.bal_r = if b < 0.0 { 1.0 + b } else { 1.0 };
@@ -348,8 +435,9 @@ impl DspProcessor {
 
         let eq_needed =
             self.cfg.enabled && (self.active_count > 0 || self.cfg.preamp_db.abs() >= 0.02);
+        let rg_needed = rg_db.abs() >= 0.02;
         let bal_needed = b.abs() >= 0.005;
-        self.passthrough = !eq_needed && !bal_needed;
+        self.passthrough = !eq_needed && !rg_needed && !bal_needed;
     }
 
     #[inline]
@@ -362,7 +450,7 @@ impl DspProcessor {
         if self.passthrough {
             return x;
         }
-        let mut y = x;
+        let mut y = x * self.rg_lin;
 
         if self.cfg.enabled {
             y *= self.preamp_lin;

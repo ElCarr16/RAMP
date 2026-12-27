@@ -3,7 +3,7 @@
 
 #define MyAppName "RAMP"
 #define MyAppFullName "RAMP - Rust Audiophile Music Player"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #define MyAppPublisher "ElCarr16"
 #define MyAppURL "https://github.com/ElCarr16/RAMP"
 #define MyAppExeName "ramp.exe"

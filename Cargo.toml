@@ -1,6 +1,6 @@
 [package]
 name = "ramp"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [dependencies]
@@ -8,11 +8,14 @@ eframe = "0.29"
 fastrand = "2.5.0"
 image = "0.25"
 lofty = "0.22"
+raw-window-handle = "0.6"
 rfd = "0.18.0"
 rodio = { version = "0.20", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "vorbis", "wav", "pcm", "adpcm", "aac", "isomp4", "alac", "aiff"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+souvlaki = "0.8"
+ureq = "2"
 walkdir = "3.1.1"
 
 [target.'cfg(windows)'.build-dependencies]

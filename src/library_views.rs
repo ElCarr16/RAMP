@@ -8,8 +8,55 @@ use std::path::PathBuf;
 
 pub struct TrackViewAction {
     pub play_track: Option<usize>,
+    pub play_next: Option<usize>,
+    pub add_to_queue: Option<usize>,
     pub toggle_fav: Option<PathBuf>,
     pub add_to_playlist: Option<usize>,
+    pub open_in_explorer: Option<PathBuf>,
+}
+
+/// Menu klik kanan standar desktop untuk baris/kartu lagu (Putar, Play Next, Antrean, Playlist, Favorit, Explorer)
+pub fn attach_track_context_menu(
+    resp: &egui::Response,
+    track_idx: usize,
+    track_path: &std::path::Path,
+    is_fav: bool,
+    action: &mut TrackViewAction,
+) {
+    resp.context_menu(|ui| {
+        ui.set_min_width(190.0);
+        if ui.button("▶  Putar Sekarang").clicked() {
+            action.play_track = Some(track_idx);
+            ui.close_menu();
+        }
+        if ui.button("⏭  Putar Berikutnya").clicked() {
+            action.play_next = Some(track_idx);
+            ui.close_menu();
+        }
+        if ui.button("+  Tambah ke Antrean").clicked() {
+            action.add_to_queue = Some(track_idx);
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("+  Tambahkan ke Playlist...").clicked() {
+            action.add_to_playlist = Some(track_idx);
+            ui.close_menu();
+        }
+        let fav_lbl = if is_fav {
+            "♥  Hapus dari Favorit"
+        } else {
+            "♡  Tambah ke Favorit"
+        };
+        if ui.button(fav_lbl).clicked() {
+            action.toggle_fav = Some(track_path.to_path_buf());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("📂  Buka Lokasi File di Explorer").clicked() {
+            action.open_in_explorer = Some(track_path.to_path_buf());
+            ui.close_menu();
+        }
+    });
 }
 
 /// Render tampilan daftar lagu Poweramp untuk mode:
@@ -32,8 +79,11 @@ pub fn render_poweramp_tracks(
 ) -> TrackViewAction {
     let mut action = TrackViewAction {
         play_track: None,
+        play_next: None,
+        add_to_queue: None,
         toggle_fav: None,
         add_to_playlist: None,
+        open_in_explorer: None,
     };
     let acc_fill = accent.fill_accent(pal.mode);
     let acc_txt = accent.text_accent(pal.mode);
@@ -145,6 +195,13 @@ pub fn render_poweramp_tracks(
                                     },
                                 );
 
+                                attach_track_context_menu(
+                                    &resp,
+                                    track_idx,
+                                    &track.path,
+                                    favorites.contains(&track.path),
+                                    &mut action,
+                                );
                                 if resp.clicked() {
                                     action.play_track = Some(track_idx);
                                 }
@@ -254,6 +311,13 @@ pub fn render_poweramp_tracks(
                             },
                         );
 
+                        attach_track_context_menu(
+                            &resp,
+                            track_idx,
+                            &track.path,
+                            is_fav,
+                            &mut action,
+                        );
                         if heart_clicked {
                             action.toggle_fav = Some(track.path.clone());
                         } else if add_pl_clicked {
@@ -413,6 +477,13 @@ pub fn render_poweramp_tracks(
                             },
                         );
 
+                        attach_track_context_menu(
+                            &resp,
+                            track_idx,
+                            &track.path,
+                            is_fav,
+                            &mut action,
+                        );
                         if heart_clicked {
                             action.toggle_fav = Some(track.path.clone());
                         } else if add_pl_clicked {
@@ -623,6 +694,13 @@ pub fn render_poweramp_tracks(
                                     .truncate(),
                                 );
 
+                                attach_track_context_menu(
+                                    &resp,
+                                    track_idx,
+                                    &track.path,
+                                    is_fav,
+                                    &mut action,
+                                );
                                 if heart_clicked {
                                     action.toggle_fav = Some(track.path.clone());
                                 } else if resp.clicked() {

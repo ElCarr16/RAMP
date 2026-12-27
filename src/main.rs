@@ -6,6 +6,7 @@ mod dsp;
 mod library;
 mod library_views;
 mod lyrics;
+mod media_controls;
 mod models;
 mod playlist;
 mod theme;
@@ -37,7 +38,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             load_multilingual_fonts(&cc.egui_ctx);
-            Ok(Box::new(RampApp::new(&cc.egui_ctx)))
+            Ok(Box::new(RampApp::new(cc)))
         }),
     )
 }

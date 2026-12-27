@@ -2391,3 +2391,64 @@ pub fn ramp_vertical_eq_slider(
 
     resp.on_hover_text("Geser / Scroll: ±0.5 dB • Klik ganda: Reset 0.0 dB")
 }
+
+/// Tombol Sleep Timer (ikon bulan sabit / jam + titik indikator saat aktif)
+pub fn ramp_sleep_timer_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    remaining_label: Option<&str>,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let c = rect.center();
+    let p = ui.painter();
+
+    if active {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            accent.soft_bg(pal.mode),
+            egui::Stroke::new(1.0_f32, accent.border_tint(pal.mode)),
+        );
+    } else if resp.hovered() {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            pal.glass_elevated,
+            egui::Stroke::new(1.0_f32, pal.glass_border),
+        );
+    }
+
+    let col = if active {
+        accent.text_accent(pal.mode)
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+
+    // Ikon jam / timer minimalis presisi
+    p.circle_stroke(c, 6.8, egui::Stroke::new(1.5_f32, col));
+    p.line_segment(
+        [c, egui::pos2(c.x, c.y - 3.6)],
+        egui::Stroke::new(1.5_f32, col),
+    );
+    p.line_segment(
+        [c, egui::pos2(c.x + 2.8, c.y + 1.4)],
+        egui::Stroke::new(1.5_f32, col),
+    );
+    if active {
+        p.circle_filled(
+            egui::pos2(rect.right() - 5.5, rect.top() + 5.5),
+            2.4,
+            pal.hires_gold,
+        );
+    }
+
+    let tip = match remaining_label {
+        Some(rem) => format!("Sleep Timer Aktif ({}) — klik untuk atur/matikan", rem),
+        None => "Sleep Timer (15/30/45/60m atau Akhir Lagu)".to_string(),
+    };
+    resp.on_hover_text(tip)
+}

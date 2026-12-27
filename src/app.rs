@@ -1,11 +1,18 @@
 use crate::audio::{AudioMeter, MeterSource, SPECTRUM_BANDS, SymphoniaFileSource};
-use crate::dsp::{DspConfig, DspHandle, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB, EqPreset};
+use crate::dsp::{
+    CustomEqProfile, DspConfig, DspHandle, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB, EqPreset,
+    ReplayGainMode,
+};
 use crate::library::{
     DecodedArt, ScanEvent, ThumbCache, is_supported_audio_file, load_library_cache,
     save_library_cache_async, spawn_library_scan, spawn_now_playing_art,
 };
-use crate::library_views::{paint_zoom_toast, render_poweramp_categories, render_poweramp_tracks};
-use crate::lyrics::LyricsData;
+use crate::library_views::{
+    TrackViewAction, attach_track_context_menu, paint_zoom_toast, render_poweramp_categories,
+    render_poweramp_tracks,
+};
+use crate::lyrics::{LrcFetchResult, LyricsData, spawn_lrclib_fetch};
+use crate::media_controls::OsMediaControls;
 use crate::models::{
     Config, DisplayRow, GroupCard, ListViewMode, MAX_VOLUME_STEPS, NavTab, NowPlayingMode,
     PlaylistSortBy, QualityTier, RepeatMode, SortBy, Track, config_file_path, format_durasi,
@@ -35,7 +42,13 @@ pub struct RampApp {
     meter: AudioMeter,
     dsp_handle: DspHandle,
     dsp_config: DspConfig,
+    eq_profile_name_buf: String,
     config_tx: Sender<(PathBuf, Config)>,
+    os_media: Option<OsMediaControls>,
+    last_smtc_sync: f64,
+    smtc_cover_url: Option<String>,
+    sleep_until: Option<f64>,
+    sleep_end_of_track: bool,
     show_eq_window: bool,
     mini_player_mode: bool,
     mini_always_on_top: bool,
@@ -67,6 +80,7 @@ pub struct RampApp {
     art_fade: f32,
     tex_slot_toggle: bool,
     art_rx: Option<Receiver<DecodedArt>>,
+    lrc_rx: Option<Receiver<LrcFetchResult>>,
     thumb_cache: ThumbCache,
     lyrics: LyricsData,
     lyrics_scroll_y: f32,
@@ -147,11 +161,13 @@ pub struct RampApp {
 }
 
 impl RampApp {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = &cc.egui_ctx;
         let (_stream, stream_handle) =
             OutputStream::try_default().expect("Gagal mengakses perangkat audio");
         let sink = Sink::try_new(&stream_handle).expect("Gagal membuat audio sink");
         let meter = AudioMeter::new();
+        let os_media = OsMediaControls::new(cc, ctx);
 
         let mut cfg = Config::default();
         if let Ok(isi) = fs::read_to_string(config_file_path()) {
@@ -162,8 +178,8 @@ impl RampApp {
 
         let volume = cfg.volume.clamp(0.0, 1.5);
         sink.set_volume(volume);
-        let dsp_config = cfg.dsp;
-        let dsp_handle = DspHandle::new(dsp_config);
+        let dsp_config = cfg.dsp.clone();
+        let dsp_handle = DspHandle::new(dsp_config.clone());
         let mini_always_on_top = cfg.mini_always_on_top;
 
         // Thread penulis config.json asinkron agar simpan_config() tidak pernah memblokir UI/audio
@@ -201,7 +217,13 @@ impl RampApp {
             meter,
             dsp_handle,
             dsp_config,
+            eq_profile_name_buf: String::new(),
             config_tx,
+            os_media,
+            last_smtc_sync: 0.0,
+            smtc_cover_url: None,
+            sleep_until: None,
+            sleep_end_of_track: false,
             show_eq_window: false,
             mini_player_mode: false,
             mini_always_on_top,
@@ -227,6 +249,7 @@ impl RampApp {
             art_fade: 1.0,
             tex_slot_toggle: false,
             art_rx: None,
+            lrc_rx: None,
             thumb_cache: ThumbCache::new(ctx.clone(), 420),
             lyrics: LyricsData::default(),
             lyrics_scroll_y: 0.0,
@@ -331,7 +354,7 @@ impl RampApp {
             user_playlists: self.user_playlists.clone(),
             playlist_sort_by: self.playlist_sort_by,
             playlist_sort_asc: self.playlist_sort_asc,
-            dsp: self.dsp_config,
+            dsp: self.dsp_config.clone(),
             mini_always_on_top: self.mini_always_on_top,
         };
 
@@ -339,10 +362,71 @@ impl RampApp {
     }
 
     fn apply_dsp_change(&mut self, save: bool) {
-        self.dsp_handle.update(self.dsp_config);
+        self.dsp_handle.update(self.dsp_config.clone());
+        self.sync_replay_gain_for_active();
         if save {
             self.simpan_config();
         }
+    }
+
+    fn sync_replay_gain_for_active(&self) {
+        let rg_db = self
+            .index_aktif
+            .and_then(|i| self.playlist.get(i))
+            .map(|t| t.effective_replay_gain_db(self.dsp_config.replay_gain))
+            .unwrap_or(0.0);
+        self.dsp_handle.set_track_replay_gain_db(rg_db);
+    }
+
+    fn open_track_in_explorer(&mut self, path: &std::path::Path, now: f64) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Some(parent) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+        self.show_notice("Membuka lokasi file di Explorer...".to_string(), now);
+    }
+
+    fn queue_play_next(&mut self, ti: usize, now: f64) {
+        let insert_at = self
+            .queue_pos
+            .map(|p| p + 1)
+            .unwrap_or(0)
+            .min(self.play_queue.len());
+        self.play_queue.insert(insert_at, ti);
+        if let Some(t) = self.playlist.get(ti) {
+            self.show_notice(format!("Akan diputar berikutnya: {}", t.judul), now);
+        }
+    }
+
+    fn queue_append_track(&mut self, ti: usize, now: f64) {
+        self.play_queue.push(ti);
+        if let Some(t) = self.playlist.get(ti) {
+            self.show_notice(format!("Ditambahkan ke antrean: {}", t.judul), now);
+        }
+    }
+
+    fn trigger_lrclib_fetch(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(track) = self.index_aktif.and_then(|i| self.playlist.get(i)).cloned() else {
+            return;
+        };
+        if self.lrc_rx.is_some() {
+            return;
+        }
+        self.lrc_rx = Some(spawn_lrclib_fetch(
+            track.path,
+            track.judul.clone(),
+            track.artis,
+            track.album,
+            track.durasi.as_secs(),
+            ctx.clone(),
+        ));
+        self.show_notice(format!("Mencari lirik sync untuk \"{}\"...", track.judul), now);
     }
 
     fn set_mini_player_mode(&mut self, ctx: &egui::Context, enabled: bool) {
@@ -527,6 +611,7 @@ impl RampApp {
                         .bg_blur
                         .map(|img| ctx.load_texture(bg_key, img, egui::TextureOptions::LINEAR));
                     self.art_color_curr = decoded.dominant_color;
+                    self.smtc_cover_url = decoded.smtc_cover_url;
                     self.lyrics = decoded.lyrics;
                     self.lyrics_scroll_y = 0.0;
                     self.lyrics_target_y = 0.0;
@@ -537,8 +622,58 @@ impl RampApp {
                     self.lyric_slide_dir = 1.0;
                     self.lyric_focus_smooth = -1.0;
 
+                    if let (Some(om), Some(tr)) = (
+                        self.os_media.as_mut(),
+                        self.index_aktif.and_then(|i| self.playlist.get(i)),
+                    ) {
+                        om.update_metadata(
+                            &tr.judul,
+                            &tr.artis,
+                            &tr.album,
+                            tr.durasi,
+                            self.smtc_cover_url.as_deref(),
+                        );
+                    }
+
                     self.bg_fade = 0.0;
                     self.art_fade = 0.0;
+                }
+            }
+        }
+
+        if let Some(rx) = &self.lrc_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.lrc_rx = None;
+                let still_active = self
+                    .index_aktif
+                    .and_then(|i| self.playlist.get(i))
+                    .map(|t| t.path == res.path)
+                    .unwrap_or(false);
+                if still_active {
+                    let now = ctx.input(|i| i.time);
+                    match res.result {
+                        Ok(data) => {
+                            let synced = data.is_synced;
+                            self.lyrics = data;
+                            self.lyrics_scroll_y = 0.0;
+                            self.lyrics_target_y = 0.0;
+                            self.lyrics_manual_until = 0.0;
+                            self.lyric_anim_active = None;
+                            self.lyric_anim_prev = None;
+                            self.lyric_slide_t = 1.0;
+                            self.lyric_focus_smooth = -1.0;
+                            self.show_notice(
+                                if synced {
+                                    "Lirik tersinkron ditemukan & disimpan (.lrc)!"
+                                } else {
+                                    "Lirik polos ditemukan dari LRCLIB"
+                                }
+                                .to_string(),
+                                now,
+                            );
+                        }
+                        Err(e) => self.show_notice(e, now),
+                    }
                 }
             }
         }
@@ -2698,6 +2833,85 @@ impl RampApp {
             .set_volume(if self.muted { 0.0 } else { self.volume });
     }
 
+    fn handle_sleep_timer_and_smtc(&mut self, ctx: &egui::Context, is_playing: bool, now: f64) {
+        // 1. Proses event tombol media OS / TWS / Windows 11 Flyout (SMTC)
+        while let Some(ev) = self.os_media.as_ref().and_then(|om| om.try_recv()) {
+            use souvlaki::{MediaControlEvent, SeekDirection};
+            match ev {
+                MediaControlEvent::Play => {
+                    if self.index_aktif.is_none() || self.sink.is_paused() {
+                        self.toggle_play_pause(ctx);
+                    }
+                }
+                MediaControlEvent::Pause => {
+                    if self.index_aktif.is_some() && !self.sink.is_paused() {
+                        self.sink.pause();
+                    }
+                }
+                MediaControlEvent::Toggle => self.toggle_play_pause(ctx),
+                MediaControlEvent::Next => {
+                    if let Some(next_idx) = self.hitung_lagu_berikutnya(true) {
+                        self.putar_lagu_internal(ctx, next_idx, true);
+                    }
+                }
+                MediaControlEvent::Previous => self.putar_sebelumnya(ctx),
+                MediaControlEvent::Stop => {
+                    self.sink.pause();
+                    let _ = self.sink.try_seek(Duration::ZERO);
+                }
+                MediaControlEvent::Seek(dir) => {
+                    let d = match dir {
+                        SeekDirection::Forward => 10.0,
+                        SeekDirection::Backward => -10.0,
+                    };
+                    self.seek_relative(d);
+                }
+                MediaControlEvent::SeekBy(dir, dur) => {
+                    let s = dur.as_secs_f32();
+                    self.seek_relative(match dir {
+                        SeekDirection::Forward => s,
+                        SeekDirection::Backward => -s,
+                    });
+                }
+                MediaControlEvent::SetPosition(pos) => {
+                    let _ = self.sink.try_seek(pos.0);
+                }
+                _ => {}
+            }
+        }
+
+        // Sinkronkan posisi & status Play/Pause ke Windows SMTC setiap ~450 ms
+        if (now - self.last_smtc_sync) >= 0.45 {
+            self.last_smtc_sync = now;
+            let pos = if self.index_aktif.is_some() {
+                self.sink.get_pos()
+            } else {
+                Duration::ZERO
+            };
+            let has_track = self.index_aktif.is_some();
+            if let Some(om) = self.os_media.as_mut() {
+                om.update_playback(has_track, is_playing, pos);
+            }
+        }
+
+        // 2. Sleep Timer dengan fade-out lembut 10 detik terakhir
+        if let Some(until) = self.sleep_until {
+            let rem = until - now;
+            if rem <= 0.0 {
+                self.sleep_until = None;
+                self.sleep_end_of_track = false;
+                if is_playing {
+                    self.sink.pause();
+                }
+                self.apply_effective_volume();
+                self.show_notice("Sleep Timer selesai — musik dijeda".to_string(), now);
+            } else if rem <= 10.0 && is_playing && !self.muted {
+                let fade = (rem / 10.0) as f32;
+                self.sink.set_volume(self.volume * fade.clamp(0.0, 1.0));
+            }
+        }
+    }
+
     fn putar_dengan_konteks(
         &mut self,
         ctx: &egui::Context,
@@ -2743,8 +2957,15 @@ impl RampApp {
                 if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
                     self.queue_pos = Some(pos);
                 }
+                self.sync_replay_gain_for_active();
 
                 // Cover art, ambient blur, warna dominan, & lirik dimuat penuh di background thread (0-stall UI)
+                self.lrc_rx = None;
+                self.smtc_cover_url = None;
+                if let Some(om) = self.os_media.as_mut() {
+                    om.update_metadata(&track.judul, &track.artis, &track.album, track.durasi, None);
+                    om.update_playback(true, true, Duration::ZERO);
+                }
                 self.lyrics = LyricsData::default();
                 self.lyrics_scroll_y = 0.0;
                 self.lyrics_target_y = 0.0;
@@ -4119,10 +4340,11 @@ impl RampApp {
                                                 .color(pal.text_muted),
                                             );
                                         }
-                                        if self.lyrics.is_synced && !auto_follow {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                if self.lyrics.is_synced && !auto_follow {
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
@@ -4142,9 +4364,39 @@ impl RampApp {
                                                     {
                                                         self.lyrics_manual_until = 0.0;
                                                     }
-                                                },
-                                            );
-                                        }
+                                                }
+                                                if !self.lyrics.is_synced {
+                                                    let searching = self.lrc_rx.is_some();
+                                                    if ui
+                                                        .add_enabled(
+                                                            !searching,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if searching {
+                                                                    "Mencari..."
+                                                                } else {
+                                                                    "🔍 Cari Lirik Sync"
+                                                                })
+                                                                .size(10.5)
+                                                                .strong()
+                                                                .color(acc_txt),
+                                                            )
+                                                            .fill(self.accent.soft_bg(pal.mode))
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                self.accent.border_tint(pal.mode),
+                                                            ))
+                                                            .rounding(egui::Rounding::same(10.0)),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Cari lirik tersinkron otomatis dari LRCLIB & simpan sebagai .lrc",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.trigger_lrclib_fetch(ctx, time_now);
+                                                    }
+                                                }
+                                            },
+                                        );
                                     },
                                 );
                                 ui.add_space(SPACE_SM);
@@ -4163,13 +4415,46 @@ impl RampApp {
 
                                         if self.lyrics.is_empty() {
                                             ui.centered_and_justified(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        "Belum ada lirik untuk lagu ini.\n\nTips:\nTaruh file .lrc dengan nama file yang sama\ndi folder lagu, atau tanamkan tag Lyrics.",
-                                                    )
-                                                    .size(13.0)
-                                                    .color(pal.text_secondary),
-                                                );
+                                                ui.vertical_centered(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Belum ada lirik untuk lagu ini.",
+                                                        )
+                                                        .strong()
+                                                        .size(14.0)
+                                                        .color(pal.text_primary),
+                                                    );
+                                                    ui.add_space(SPACE_SM);
+                                                    let searching = self.lrc_rx.is_some();
+                                                    if ui
+                                                        .add_enabled(
+                                                            !searching,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if searching {
+                                                                    "Mencari di LRCLIB..."
+                                                                } else {
+                                                                    "🔍 Cari Lirik Sync Otomatis (LRCLIB)"
+                                                                })
+                                                                .strong()
+                                                                .size(12.0)
+                                                                .color(pal.text_on_accent),
+                                                            )
+                                                            .fill(acc_fill)
+                                                            .rounding(egui::Rounding::same(14.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.trigger_lrclib_fetch(ctx, time_now);
+                                                    }
+                                                    ui.add_space(SPACE_SM);
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Atau taruh file .lrc dengan nama yang sama di folder lagu.",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(pal.text_muted),
+                                                    );
+                                                });
                                             });
                                         } else {
                                             let mut scroll = egui::ScrollArea::vertical()
@@ -5787,8 +6072,8 @@ impl RampApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -18.0))
-            .fixed_size(egui::vec2(676.0, 486.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -14.0))
+            .fixed_size(egui::vec2(692.0, 568.0))
             .frame(win_frame)
             .show(ctx, |ui| {
                 let inner_w = ui.available_width();
@@ -5968,6 +6253,191 @@ impl RampApp {
                 });
 
                 ui.add_space(SPACE_MD);
+
+                // === PROFIL IEM / HEADPHONE KUSTOM ===
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        egui::RichText::new("PROFIL IEM / HEADPHONE")
+                            .strong()
+                            .size(10.0)
+                            .color(pal.text_muted),
+                    );
+                    egui::Frame::none()
+                        .fill(pal.glass_pill)
+                        .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                        .rounding(egui::Rounding::same(11.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.eq_profile_name_buf)
+                                    .frame(false)
+                                    .hint_text("Nama IEM/Headphone...")
+                                    .desired_width(140.0),
+                            );
+                        });
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("+ Simpan Profil")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(acc_txt),
+                            )
+                            .fill(acc_soft)
+                            .stroke(egui::Stroke::new(1.0_f32, acc_border))
+                            .rounding(egui::Rounding::same(11.0)),
+                        )
+                        .clicked()
+                    {
+                        let name = self.eq_profile_name_buf.trim().to_string();
+                        if !name.is_empty() {
+                            if let Some(existing) = self
+                                .dsp_config
+                                .custom_profiles
+                                .iter_mut()
+                                .find(|p| p.name.eq_ignore_ascii_case(&name))
+                            {
+                                existing.bands_db = self.dsp_config.bands_db;
+                                existing.preamp_db = self.dsp_config.preamp_db;
+                            } else {
+                                self.dsp_config.custom_profiles.push(CustomEqProfile {
+                                    name: name.clone(),
+                                    bands_db: self.dsp_config.bands_db,
+                                    preamp_db: self.dsp_config.preamp_db,
+                                });
+                            }
+                            self.dsp_config.preset = EqPreset::Custom;
+                            self.dsp_config.active_profile_name = Some(name);
+                            self.eq_profile_name_buf.clear();
+                            dsp_changed = true;
+                            dsp_save = true;
+                        }
+                    }
+
+                    // Mode ReplayGain (Off / Track / Album) di kanan baris profil
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for &rg in ReplayGainMode::ALL.iter().rev() {
+                            let active = self.dsp_config.replay_gain == rg;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(rg.label())
+                                            .size(10.5)
+                                            .strong()
+                                            .color(if active {
+                                                pal.hires_gold
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    )
+                                    .fill(if active {
+                                        pal.hires_gold_bg
+                                    } else {
+                                        pal.glass_card
+                                    })
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        if active {
+                                            pal.hires_gold.linear_multiply(0.6)
+                                        } else {
+                                            pal.glass_border
+                                        },
+                                    ))
+                                    .rounding(egui::Rounding::same(10.0)),
+                                )
+                                .clicked()
+                            {
+                                self.dsp_config.replay_gain = rg;
+                                dsp_changed = true;
+                                dsp_save = true;
+                            }
+                        }
+                        ui.label(
+                            egui::RichText::new("ReplayGain:")
+                                .size(10.5)
+                                .color(pal.text_muted),
+                        );
+                    });
+                });
+
+                if !self.dsp_config.custom_profiles.is_empty() {
+                    ui.add_space(5.0);
+                    let mut apply_prof: Option<usize> = None;
+                    let mut del_prof: Option<usize> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                        for (pi, prof) in self.dsp_config.custom_profiles.iter().enumerate() {
+                            let active = self
+                                .dsp_config
+                                .active_profile_name
+                                .as_deref()
+                                == Some(prof.name.as_str());
+                            egui::Frame::none()
+                                .fill(if active { acc_soft } else { pal.glass_card })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if active { acc_border } else { pal.glass_border },
+                                ))
+                                .rounding(egui::Rounding::same(11.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new(&prof.name)
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(if active {
+                                                            acc_txt
+                                                        } else {
+                                                            pal.text_primary
+                                                        }),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            apply_prof = Some(pi);
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("×")
+                                                        .size(11.5)
+                                                        .color(pal.text_muted),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("Hapus profil EQ ini")
+                                            .clicked()
+                                        {
+                                            del_prof = Some(pi);
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                    if let Some(pi) = apply_prof {
+                        self.dsp_config.apply_custom_profile(pi);
+                        dsp_changed = true;
+                        dsp_save = true;
+                    } else if let Some(pi) = del_prof {
+                        let removed = self.dsp_config.custom_profiles.remove(pi);
+                        if self.dsp_config.active_profile_name.as_deref()
+                            == Some(removed.name.as_str())
+                        {
+                            self.dsp_config.active_profile_name = None;
+                        }
+                        dsp_changed = true;
+                        dsp_save = true;
+                    }
+                }
+
+                ui.add_space(SPACE_SM);
 
                 // === LIVE FREQUENCY RESPONSE CURVE ===
                 ramp_eq_curve_display(ui, &self.dsp_config, inner_w, 122.0, self.accent, pal);
@@ -6597,6 +7067,10 @@ impl eframe::App for RampApp {
         );
 
         let is_playing = self.index_aktif.is_some() && !self.sink.is_paused();
+        let now_loop = ctx.input(|i| i.time);
+        self.handle_sleep_timer_and_smtc(ctx, is_playing, now_loop);
+        let is_playing = self.index_aktif.is_some() && !self.sink.is_paused();
+
         let any_animating = self.bg_fade < 1.0
             || self.art_fade < 1.0
             || self.view_transition < 1.0
@@ -6610,7 +7084,13 @@ impl eframe::App for RampApp {
         // Auto-Next & Adaptive Smart Repaint (60 FPS mulus selama animasi / Now Playing)
         if is_playing {
             if self.sink.empty() {
-                if let Some(next_idx) = self.hitung_lagu_berikutnya(false) {
+                if self.sleep_end_of_track {
+                    self.sleep_end_of_track = false;
+                    self.sleep_until = None;
+                    self.index_aktif = None;
+                    self.meter.reset();
+                    self.status = "Sleep Timer: Musik berhenti di akhir lagu.".to_string();
+                } else if let Some(next_idx) = self.hitung_lagu_berikutnya(false) {
                     self.putar_lagu_internal(ctx, next_idx, true);
                 } else {
                     self.index_aktif = None;
@@ -6844,9 +7324,9 @@ impl eframe::App for RampApp {
                         .show(ui, |ui| {
                             let total_w = ui.available_width();
                             ui.set_min_width(total_w);
-                            let left_w = (total_w * 0.27).clamp(200.0, 300.0);
-                            let right_w = (total_w * 0.27).clamp(274.0, 306.0);
-                            let center_w = (total_w - left_w - right_w - SPACE_MD * 2.0).max(240.0);
+                            let left_w = (total_w * 0.25).clamp(196.0, 290.0);
+                            let right_w = (total_w * 0.30).clamp(306.0, 338.0);
+                            let center_w = (total_w - left_w - right_w - SPACE_MD * 2.0).max(230.0);
 
                             ui.allocate_ui_with_layout(
                                 egui::vec2(total_w, 64.0),
@@ -7195,19 +7675,127 @@ impl eframe::App for RampApp {
                                         });
                                     });
 
-                                    // KOLOM KANAN: EQ + Mini Player + Queue Toggle + Kontrol Volume 120-Step
+                                    // KOLOM KANAN: Sleep Timer + EQ + Mini Player + Queue Toggle + Kontrol Volume 120-Step
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(right_w, 64.0),
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
                                             ui.set_min_width(right_w);
                                             ui.spacing_mut().item_spacing.x = 0.0;
-                                            let controls_w =
-                                                30.0 + 6.0 + 30.0 + 6.0 + 30.0 + 8.0 + 162.0;
+                                            let controls_w = 30.0
+                                                + 6.0
+                                                + 30.0
+                                                + 6.0
+                                                + 30.0
+                                                + 6.0
+                                                + 30.0
+                                                + 8.0
+                                                + 162.0;
                                             let pad = (right_w - controls_w).max(0.0);
                                             if pad > 0.0 {
                                                 ui.add_space(pad);
                                             }
+
+                                            let sleep_active =
+                                                self.sleep_until.is_some() || self.sleep_end_of_track;
+                                            let rem_lbl = if self.sleep_end_of_track {
+                                                Some("Akhir Lagu".to_string())
+                                            } else {
+                                                self.sleep_until.map(|u| {
+                                                    let secs = (u - now_time).max(0.0).ceil() as u64;
+                                                    format!("{}:{:02}", secs / 60, secs % 60)
+                                                })
+                                            };
+                                            let sleep_btn = ramp_sleep_timer_button(
+                                                ui,
+                                                sleep_active,
+                                                rem_lbl.as_deref(),
+                                                self.accent,
+                                                &pal,
+                                            );
+                                            let sleep_pop_id =
+                                                ui.make_persistent_id("ramp_sleep_timer_popup");
+                                            if sleep_btn.clicked() {
+                                                ui.memory_mut(|m| m.toggle_popup(sleep_pop_id));
+                                            }
+                                            egui::popup_above_or_below_widget(
+                                                ui,
+                                                sleep_pop_id,
+                                                &sleep_btn,
+                                                egui::AboveOrBelow::Above,
+                                                egui::PopupCloseBehavior::CloseOnClick,
+                                                |ui| {
+                                                    ui.set_min_width(172.0);
+                                                    ui.label(
+                                                        egui::RichText::new("Sleep Timer")
+                                                            .strong()
+                                                            .size(12.0)
+                                                            .color(pal.text_primary),
+                                                    );
+                                                    if let Some(ref lbl) = rem_lbl {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "Sisa: {}",
+                                                                lbl
+                                                            ))
+                                                            .size(11.0)
+                                                            .color(pal.hires_gold),
+                                                        );
+                                                    }
+                                                    ui.separator();
+                                                    for mins in [15_u64, 30, 45, 60] {
+                                                        if ui
+                                                            .button(format!("⏱  {} Menit", mins))
+                                                            .clicked()
+                                                        {
+                                                            self.sleep_until = Some(
+                                                                now_time + (mins * 60) as f64,
+                                                            );
+                                                            self.sleep_end_of_track = false;
+                                                            self.apply_effective_volume();
+                                                            self.show_notice(
+                                                                format!(
+                                                                    "Sleep Timer: {} menit",
+                                                                    mins
+                                                                ),
+                                                                now_time,
+                                                            );
+                                                        }
+                                                    }
+                                                    if ui.button("🎵  Akhir Lagu Ini").clicked() {
+                                                        self.sleep_until = None;
+                                                        self.sleep_end_of_track = true;
+                                                        self.apply_effective_volume();
+                                                        self.show_notice(
+                                                            "Sleep Timer: Berhenti di akhir lagu"
+                                                                .to_string(),
+                                                            now_time,
+                                                        );
+                                                    }
+                                                    if sleep_active {
+                                                        ui.separator();
+                                                        if ui
+                                                            .button(
+                                                                egui::RichText::new(
+                                                                    "✕  Matikan Timer",
+                                                                )
+                                                                .color(pal.danger_red),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.sleep_until = None;
+                                                            self.sleep_end_of_track = false;
+                                                            self.apply_effective_volume();
+                                                            self.show_notice(
+                                                                "Sleep Timer dimatikan"
+                                                                    .to_string(),
+                                                                now_time,
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                            ui.add_space(6.0);
 
                                             if ramp_eq_button(
                                                 ui,
@@ -8059,6 +8647,15 @@ impl eframe::App for RampApp {
                         if let Some(ti) = act.add_to_playlist {
                             self.add_to_playlist_track = Some(ti);
                         }
+                        if let Some(ti) = act.play_next {
+                            self.queue_play_next(ti, now_time);
+                        }
+                        if let Some(ti) = act.add_to_queue {
+                            self.queue_append_track(ti, now_time);
+                        }
+                        if let Some(p) = act.open_in_explorer {
+                            self.open_track_in_explorer(&p, now_time);
+                        }
                         if let Some(idx) = act.play_track {
                             self.putar_dengan_konteks(ctx, idx, visible);
                         }
@@ -8071,6 +8668,9 @@ impl eframe::App for RampApp {
                     let mut click_play_track: Option<usize> = None;
                     let mut toggle_fav_path: Option<PathBuf> = None;
                     let mut add_pl_track: Option<usize> = None;
+                    let mut play_next_track: Option<usize> = None;
+                    let mut add_queue_track: Option<usize> = None;
+                    let mut explorer_path: Option<PathBuf> = None;
                     let mut toggle_group_key: Option<String> = None;
                     let time_now = ctx.input(|i| i.time);
                     let show_az = self.tab_aktif == NavTab::SemuaLagu
@@ -8556,6 +9156,40 @@ impl eframe::App for RampApp {
                                                             },
                                                         );
 
+                                                        let mut ctx_act = TrackViewAction {
+                                                            play_track: None,
+                                                            play_next: None,
+                                                            add_to_queue: None,
+                                                            toggle_fav: None,
+                                                            add_to_playlist: None,
+                                                            open_in_explorer: None,
+                                                        };
+                                                        attach_track_context_menu(
+                                                            &resp,
+                                                            *track_idx,
+                                                            &track.path,
+                                                            is_fav,
+                                                            &mut ctx_act,
+                                                        );
+                                                        if let Some(ti) = ctx_act.play_track {
+                                                            click_play_track = Some(ti);
+                                                        }
+                                                        if let Some(ti) = ctx_act.play_next {
+                                                            play_next_track = Some(ti);
+                                                        }
+                                                        if let Some(ti) = ctx_act.add_to_queue {
+                                                            add_queue_track = Some(ti);
+                                                        }
+                                                        if let Some(ti) = ctx_act.add_to_playlist {
+                                                            add_pl_track = Some(ti);
+                                                        }
+                                                        if let Some(p) = ctx_act.toggle_fav {
+                                                            toggle_fav_path = Some(p);
+                                                        }
+                                                        if let Some(p) = ctx_act.open_in_explorer {
+                                                            explorer_path = Some(p);
+                                                        }
+
                                                         if heart_clicked {
                                                             toggle_fav_path =
                                                                 Some(track.path.clone());
@@ -8661,6 +9295,15 @@ impl eframe::App for RampApp {
                     }
                     if let Some(ti) = add_pl_track {
                         self.add_to_playlist_track = Some(ti);
+                    }
+                    if let Some(ti) = play_next_track {
+                        self.queue_play_next(ti, now_time);
+                    }
+                    if let Some(ti) = add_queue_track {
+                        self.queue_append_track(ti, now_time);
+                    }
+                    if let Some(p) = explorer_path {
+                        self.open_track_in_explorer(&p, now_time);
                     }
                     if let Some(idx) = click_play_track {
                         let ctx_queue = self.cached_visible_tracks.clone();

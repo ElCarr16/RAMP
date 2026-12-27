@@ -29,7 +29,10 @@ fn classify_quality(
     bit_depth: Option<u8>,
     bitrate: Option<u32>,
 ) -> QualityTier {
-    let is_lossless = matches!(format_audio, "FLAC" | "WAV" | "AIFF" | "ALAC" | "DSF" | "DFF");
+    let is_lossless = matches!(format_audio, "FLAC" | "WAV" | "AIFF" | "ALAC" | "DSF" | "DFF")
+        || (format_audio == "M4A"
+            && bit_depth.unwrap_or(0) >= 16
+            && bitrate.unwrap_or(0) >= 450);
     if is_lossless {
         if sample_rate.unwrap_or(0) > 44_100 || bit_depth.unwrap_or(0) >= 24 {
             QualityTier::HiRes
@@ -41,6 +44,15 @@ fn classify_quality(
     } else {
         QualityTier::Standard
     }
+}
+
+fn parse_rg_db(raw: &str) -> Option<f32> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches("dB")
+        .trim_end_matches("DB")
+        .trim();
+    cleaned.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 pub fn baca_metadata(path: &Path) -> Track {
@@ -93,6 +105,9 @@ pub fn baca_metadata(path: &Path) -> Track {
     let mut bit_depth = None;
     let mut bitrate = None;
     let mut channels = None;
+    let mut rg_track_gain = None;
+    let mut rg_album_gain = None;
+    let mut rg_track_peak = None;
 
     if let Ok(probe) = Probe::open(path) {
         if let Ok(tagged_file) = probe.read() {
@@ -126,6 +141,15 @@ pub fn baca_metadata(path: &Path) -> Track {
                 }
                 tahun = tag.year();
                 track_number = tag.track();
+                rg_track_gain = tag
+                    .get_string(&lofty::prelude::ItemKey::ReplayGainTrackGain)
+                    .and_then(parse_rg_db);
+                rg_album_gain = tag
+                    .get_string(&lofty::prelude::ItemKey::ReplayGainAlbumGain)
+                    .and_then(parse_rg_db);
+                rg_track_peak = tag
+                    .get_string(&lofty::prelude::ItemKey::ReplayGainTrackPeak)
+                    .and_then(|s| s.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
             }
         }
     }
@@ -177,6 +201,9 @@ pub fn baca_metadata(path: &Path) -> Track {
         file_size,
         date_added,
         quality,
+        rg_track_gain,
+        rg_album_gain,
+        rg_track_peak,
         search_key,
         judul_low,
         artis_low,
@@ -319,6 +346,7 @@ pub struct DecodedArt {
     pub cover: Option<egui::ColorImage>,
     pub bg_blur: Option<egui::ColorImage>,
     pub dominant_color: Option<egui::Color32>,
+    pub smtc_cover_url: Option<String>,
     pub lyrics: LyricsData,
 }
 
@@ -327,12 +355,13 @@ pub fn spawn_now_playing_art(path: PathBuf, ctx: egui::Context) -> Receiver<Deco
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let lyrics = load_lyrics_for_track(&path);
-        let (cover, bg_blur, dominant_color) = decode_cover_and_blur(&path);
+        let (cover, bg_blur, dominant_color, smtc_cover_url) = decode_cover_and_blur(&path);
         let _ = tx.send(DecodedArt {
             path,
             cover,
             bg_blur,
             dominant_color,
+            smtc_cover_url,
             lyrics,
         });
         ctx.request_repaint();
@@ -422,21 +451,22 @@ fn decode_cover_and_blur(
     Option<egui::ColorImage>,
     Option<egui::ColorImage>,
     Option<egui::Color32>,
+    Option<String>,
 ) {
     let Ok(probe) = Probe::open(path) else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let Ok(tagged_file) = probe.read() else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let Some(picture) = tag.pictures().first() else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let Ok(img) = image::load_from_memory(picture.data()) else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
 
     let sharp = img.thumbnail(512, 512).to_rgba8();
@@ -445,12 +475,21 @@ fn decode_cover_and_blur(
         sharp.as_raw(),
     );
 
+    // Simpan thumbnail ringan untuk Windows SMTC flyout & Lock Screen
+    let smtc_path = std::env::temp_dir().join("ramp_smtc_cover.png");
+    let smtc_cover_url = if img.thumbnail(256, 256).save(&smtc_path).is_ok() {
+        let p_str = smtc_path.to_string_lossy().replace('\\', "/");
+        Some(format!("file:///{}", p_str.trim_start_matches('/')))
+    } else {
+        None
+    };
+
     let small = img.resize_exact(96, 96, image::imageops::FilterType::Triangle);
     let dominant = extract_dominant_color(&small.to_rgba8());
     let blurred = small.blur(10.0).to_rgba8();
     let bg_img = egui::ColorImage::from_rgba_unmultiplied([96, 96], blurred.as_raw());
 
-    (Some(sharp_img), Some(bg_img), dominant)
+    (Some(sharp_img), Some(bg_img), dominant, smtc_cover_url)
 }
 
 fn decode_thumbnail(path: &Path) -> Option<egui::ColorImage> {
