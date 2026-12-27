@@ -240,19 +240,22 @@ impl MeterSource {
 
                 let cur_ch = src.channels().max(1);
                 let cur_sr = src.sample_rate().max(8000);
+                let frames_per_chunk = (CHUNK_SAMPLES / cur_ch as usize).max(1);
 
-                for _ in 0..CHUNK_SAMPLES {
-                    // Interupsi segera jika ada seek baru
+                'fill: for _ in 0..frames_per_chunk {
+                    // Interupsi hanya di batas frame penuh agar kanal L/R selalu sejajar (channel 0)
                     if gen_bg.load(Ordering::Acquire) != active_gen
                         || stop_bg.load(Ordering::Relaxed)
                     {
                         break;
                     }
-                    match src.next() {
-                        Some(s) => buf.push(s),
-                        None => {
-                            eof = true;
-                            break;
+                    for _ in 0..cur_ch {
+                        match src.next() {
+                            Some(s) => buf.push(s),
+                            None => {
+                                eof = true;
+                                break 'fill;
+                            }
                         }
                     }
                 }
@@ -507,22 +510,45 @@ impl Source for MeterSource {
             });
         }
 
-        // Kosongkan chunk lama agar dekoder yang mungkin sedang penuh langsung bangun & seek
-        while let Ok(stale) = self.data_rx.try_recv() {
-            if stale.samples.capacity() >= CHUNK_SAMPLES {
-                let _ = self.recycle_tx.try_send(stale.samples);
+        // Tunggu konfirmasi seek sambil mengosongkan HANYA chunk lama (generation != next_gen)
+        // agar dekoder yang mungkin sedang penuh langsung bangun, tanpa pernah membuang chunk baru!
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let seek_result = loop {
+            if let Ok(res) = ack_rx.try_recv() {
+                break Some(res);
             }
-        }
+            if self.cur_chunk.is_empty() && !self.finished {
+                if let Ok(chunk) = self.data_rx.try_recv() {
+                    if chunk.generation == next_gen {
+                        if chunk.samples.is_empty() {
+                            self.finished = true;
+                        } else {
+                            self.channels = chunk.channels;
+                            self.sample_rate = chunk.sample_rate;
+                            self.cur_chunk = chunk.samples;
+                            self.cur_pos = 0;
+                        }
+                    } else if chunk.samples.capacity() >= CHUNK_SAMPLES {
+                        let _ = self.recycle_tx.try_send(chunk.samples);
+                    }
+                    continue;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
 
-        match ack_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok((ch, sr))) => {
+        match seek_result {
+            Some(Ok((ch, sr))) => {
                 self.channels = ch;
                 self.sample_rate = sr;
                 self.dsp.set_sample_rate(sr as f32);
                 Ok(())
             }
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(SeekError::NotSupported {
+            Some(Err(e)) => Err(e),
+            None => Err(SeekError::NotSupported {
                 underlying_source: "MeterSource buffered decoder timeout",
             }),
         }
@@ -546,5 +572,32 @@ mod tests {
         assert_eq!(output, input);
         let snap = meter.snapshot(true);
         assert!(snap.left_rms > 0.0);
+    }
+
+    #[test]
+    fn buffered_meter_source_try_seek_works_when_buffer_full() {
+        // 2 detik stereo @ 44.1kHz (176,400 sampel > kapasitas buffer 32,768 sampel)
+        let input: Vec<i16> = (0..176_400).map(|i| (i % 30000) as i16).collect();
+        let src = SamplesBuffer::new(2, 44100, input.clone());
+        let meter = AudioMeter::new();
+        let dsp = DspHandle::new(DspConfig::default());
+        let mut metered = MeterSource::new(src, meter, dsp);
+
+        // Biarkan thread dekoder mengisi penuh 16 chunk
+        thread::sleep(Duration::from_millis(25));
+
+        // Seek maju ke 1.0 detik (sampel ke-88,200)
+        metered
+            .try_seek(Duration::from_secs(1))
+            .expect("try_seek forward should succeed");
+        let after_fwd = metered.next().expect("sample after forward seek");
+        assert_eq!(after_fwd, input[88_200]);
+
+        // Seek mundur ke 0.5 detik (sampel ke-44,100)
+        metered
+            .try_seek(Duration::from_millis(500))
+            .expect("try_seek backward should succeed");
+        let after_bwd = metered.next().expect("sample after backward seek");
+        assert_eq!(after_bwd, input[44_100]);
     }
 }

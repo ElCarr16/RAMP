@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 use walkdir::WalkDir;
 
-pub const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp3", "flac", "wav", "ogg"];
+pub const SUPPORTED_EXTENSIONS: [&str; 7] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "aiff"];
 
 pub fn is_supported_audio_file(path: &Path) -> bool {
     path.is_file()
