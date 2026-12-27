@@ -273,7 +273,13 @@ impl RampApp {
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-            let _ = fs::write(config_file_path(), json);
+            let path = config_file_path();
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            let _ = fs::write(path, json);
         }
     }
 

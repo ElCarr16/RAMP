@@ -146,17 +146,22 @@ cargo run --release
 cargo test
 ```
 
-### Build Optimized Binary
-```bash
-cargo build --release
-```
-The compiled executable will be generated at `target/release/ramp.exe` (Windows) or `target/release/ramp` (Linux/macOS).
+### Build Windows Installer (`RAMP-Setup.exe`)
+1. Build the optimized Windows GUI binary:
+   ```powershell
+   cargo build --release
+   ```
+2. Compile the Inno Setup 6 installer script:
+   ```powershell
+   & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "installer\RAMP.iss"
+   ```
+   The Windows Setup Wizard will be generated at `installer/output/RAMP-Setup-0.1.0.exe` (includes Start Menu & optional Desktop shortcuts, custom RAMP icon, and clean Windows uninstaller).
 
 ---
 
 ## Configuration & Persistence
 
-RAMP automatically saves your preferences locally in `config.json` (ignored by Git via `.gitignore`):
+When installed on Windows, RAMP automatically stores your settings in `%APPDATA%\RAMP\config.json` (or in a local `config.json` when running in development via `cargo run`):
 - Library folders
 - Volume level, Shuffle & Repeat modes
 - Active Dark/Light mode, Accent theme, Now Playing view mode, and Library zoom level

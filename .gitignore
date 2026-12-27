@@ -1,4 +1,5 @@
 /target
+/installer/output
 config.json
 config.txt
 

@@ -9,17 +9,28 @@ use std::time::Duration;
 pub const CONFIG_FILE: &str = "config.json";
 pub const MAX_VOLUME_STEPS: u8 = 120;
 
-/// Resolusi path `config.json` ramah mode portable `.exe`:
-/// - Jika `config.json` sudah ada di working directory (mis. saat `cargo run`), gunakan itu.
-/// - Jika tidak, simpan di samping file executable `ramp.exe` agar tetap aman saat dibuka via shortcut.
+/// Resolusi path `config.json` untuk aplikasi Windows terinstal:
+/// - Saat development (`cargo run` di folder proyek yang sudah punya `config.json`), gunakan file lokal.
+/// - Saat dijalankan sebagai aplikasi terinstal (mis. di `Program Files\RAMP`), simpan ke `%APPDATA%\RAMP\config.json`
+///   agar selalu bisa ditulis tanpa hak Administrator.
 pub fn config_file_path() -> PathBuf {
     let cwd_cfg = PathBuf::from(CONFIG_FILE);
     if cwd_cfg.exists() {
         return cwd_cfg;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join(CONFIG_FILE);
+    #[cfg(target_os = "windows")]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata).join("RAMP").join(CONFIG_FILE);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("ramp")
+                .join(CONFIG_FILE);
         }
     }
     cwd_cfg
