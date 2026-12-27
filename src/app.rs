@@ -2947,7 +2947,7 @@ impl RampApp {
                 && self.tab_aktif == NavTab::NowPlaying
                 && matches!(
                     self.now_playing_mode,
-                    NowPlayingMode::Cover | NowPlayingMode::Vinyl
+                    NowPlayingMode::Cover | NowPlayingMode::Vinyl | NowPlayingMode::VuMeter
                 );
             let snap = self.meter.snapshot(need_spectrum);
             let gain = if self.muted {
