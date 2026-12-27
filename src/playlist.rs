@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// Entri lagu portabel di dalam playlist: menyimpan path asli SEKALIGUS metadata identitas
 /// agar tetap cocok saat dipindah antar folder, drive, atau perangkat (Windows/Android/Poweramp).
@@ -61,6 +69,8 @@ impl PlaylistEntry {
 pub struct UserPlaylist {
     pub name: String,
     pub entries: Vec<PlaylistEntry>,
+    pub created_at: u64,
+    pub pinned: bool,
 }
 
 impl Default for UserPlaylist {
@@ -68,6 +78,19 @@ impl Default for UserPlaylist {
         Self {
             name: "Playlist Baru".to_string(),
             entries: Vec::new(),
+            created_at: 0,
+            pinned: false,
+        }
+    }
+}
+
+impl UserPlaylist {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            entries: Vec::new(),
+            created_at: unix_now_secs(),
+            pinned: false,
         }
     }
 }
@@ -410,6 +433,8 @@ pub fn import_playlist_file(file_path: &Path, library: &[Track]) -> Result<Impor
         playlist: UserPlaylist {
             name: parsed_name,
             entries: resolved_entries,
+            created_at: unix_now_secs(),
+            pinned: false,
         },
         total_in_file,
         matched_count,

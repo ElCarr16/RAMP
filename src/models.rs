@@ -148,6 +148,39 @@ impl SortBy {
     ];
 }
 
+/// Mode pengurutan daftar Playlist Saya
+#[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
+pub enum PlaylistSortBy {
+    Custom,
+    Name,
+    CreatedAt,
+    TrackCount,
+}
+
+impl Default for PlaylistSortBy {
+    fn default() -> Self {
+        Self::Custom
+    }
+}
+
+impl PlaylistSortBy {
+    pub const ALL: [PlaylistSortBy; 4] = [
+        PlaylistSortBy::Custom,
+        PlaylistSortBy::Name,
+        PlaylistSortBy::CreatedAt,
+        PlaylistSortBy::TrackCount,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            PlaylistSortBy::Custom => "Urutan Kustom",
+            PlaylistSortBy::Name => "Nama (A–Z)",
+            PlaylistSortBy::CreatedAt => "Baru Dibuat",
+            PlaylistSortBy::TrackCount => "Jumlah Lagu",
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Serialize, Deserialize, Debug)]
 pub enum QualityTier {
     Standard = 0,
@@ -234,6 +267,8 @@ pub struct Config {
     pub favorites: HashSet<PathBuf>,
     pub recently_played: Vec<PathBuf>,
     pub user_playlists: Vec<UserPlaylist>,
+    pub playlist_sort_by: PlaylistSortBy,
+    pub playlist_sort_asc: bool,
     pub dsp: DspConfig,
     pub mini_always_on_top: bool,
 }
@@ -254,6 +289,8 @@ impl Default for Config {
             favorites: HashSet::new(),
             recently_played: Vec::new(),
             user_playlists: Vec::new(),
+            playlist_sort_by: PlaylistSortBy::Custom,
+            playlist_sort_asc: true,
             dsp: DspConfig::default(),
             mini_always_on_top: true,
         }
