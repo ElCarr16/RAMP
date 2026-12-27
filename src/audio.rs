@@ -2,11 +2,327 @@ use crate::dsp::{DspHandle, DspProcessor};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::f32::consts::TAU;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
+use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
+
+const MAX_DECODE_RETRIES: usize = 6;
+
+/// Wrapper `BufReader<File>` yang menyediakan `byte_len() -> Some(len)` untuk Symphonia.
+/// Di `rodio 0.20`, `ReadSeekSource` bawaan mengembalikan `byte_len() == None`, sehingga
+/// binary-search seek pada FLAC (`symphonia-bundle-flac`) selalu gagal (`Unseekable`).
+struct BufferedFileMediaSource {
+    reader: BufReader<File>,
+    len: u64,
+}
+
+impl BufferedFileMediaSource {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self {
+            reader: BufReader::with_capacity(256 * 1024, file),
+            len,
+        })
+    }
+}
+
+impl Read for BufferedFileMediaSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Seek for BufferedFileMediaSource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.reader.seek(pos)
+    }
+}
+
+impl MediaSource for BufferedFileMediaSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+/// Dekoder Symphonia langsung dengan dukungan accurate seeking untuk FLAC, MP3, WAV, OGG, M4A, AAC, ALAC, AIFF.
+pub struct SymphoniaFileSource {
+    decoder: Box<dyn SymDecoder>,
+    format: Box<dyn FormatReader>,
+    track_id: u32,
+    total_duration: Option<Duration>,
+    buffer: SampleBuffer<i16>,
+    spec: SignalSpec,
+    sample_offset: usize,
+}
+
+impl SymphoniaFileSource {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let media = BufferedFileMediaSource::open(path)
+            .map_err(|e| format!("Gagal membuka file: {e}"))?;
+        let mss = MediaSourceStream::new(Box::new(media), Default::default());
+
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(&ext.to_lowercase());
+        }
+
+        let format_opts = FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        };
+        let probed = symphonia::default::get_probe()
+            .format(&hint, mss, &format_opts, &MetadataOptions::default())
+            .map_err(|e| format!("Format audio tidak didukung: {e}"))?;
+
+        let mut format = probed.format;
+        let track = format
+            .default_track()
+            .filter(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .or_else(|| {
+                format
+                    .tracks()
+                    .iter()
+                    .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            })
+            .ok_or_else(|| "Tidak ada stream audio yang valid".to_string())?;
+
+        let track_id = track.id;
+        let codec_params = track.codec_params.clone();
+        let total_duration = codec_params
+            .time_base
+            .zip(codec_params.n_frames)
+            .map(|(tb, frames)| {
+                let t = tb.calc_time(frames);
+                Duration::from_secs(t.seconds) + Duration::from_secs_f64(t.frac)
+            });
+
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&codec_params, &DecoderOptions::default())
+            .map_err(|e| format!("Gagal inisialisasi dekoder: {e}"))?;
+
+        let mut decode_errors = 0usize;
+        let (spec, buffer) = loop {
+            let packet = match format.next_packet() {
+                Ok(p) => p,
+                Err(e) => return Err(format!("Gagal membaca paket awal: {e}")),
+            };
+            if packet.track_id() != track_id {
+                continue;
+            }
+            match decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let spec = *decoded.spec();
+                    let buf = Self::copy_to_i16_buffer(decoded, spec);
+                    break (spec, buf);
+                }
+                Err(SymError::DecodeError(_)) => {
+                    decode_errors += 1;
+                    if decode_errors > MAX_DECODE_RETRIES {
+                        return Err("Terlalu banyak error dekoding pada awal file".to_string());
+                    }
+                }
+                Err(e) => return Err(format!("Error dekoding awal: {e}")),
+            }
+        };
+
+        Ok(Self {
+            decoder,
+            format,
+            track_id,
+            total_duration,
+            buffer,
+            spec,
+            sample_offset: 0,
+        })
+    }
+
+    fn copy_to_i16_buffer(decoded: AudioBufferRef<'_>, spec: SignalSpec) -> SampleBuffer<i16> {
+        let mut buf = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
+        buf.copy_interleaved_ref(decoded);
+        buf
+    }
+
+    fn decode_next_packet(&mut self) -> bool {
+        let mut errors = 0usize;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                Err(_) => return false,
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let spec = *decoded.spec();
+                    self.spec = spec;
+                    if self.buffer.capacity() < decoded.capacity() * spec.channels.count() {
+                        self.buffer = Self::copy_to_i16_buffer(decoded, spec);
+                    } else {
+                        self.buffer.copy_interleaved_ref(decoded);
+                    }
+                    self.sample_offset = 0;
+                    if !self.buffer.samples().is_empty() {
+                        return true;
+                    }
+                }
+                Err(SymError::DecodeError(_)) => {
+                    errors += 1;
+                    if errors > MAX_DECODE_RETRIES {
+                        return false;
+                    }
+                }
+                Err(SymError::ResetRequired) => {
+                    self.decoder.reset();
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    fn refine_after_seek(&mut self, seeked: SeekedTo) -> Result<(), SeekError> {
+        self.decoder.reset();
+        let ch = self.spec.channels.count().max(1);
+        let mut samples_to_skip = seeked
+            .required_ts
+            .saturating_sub(seeked.actual_ts) as usize
+            * ch;
+
+        let mut errors = 0usize;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                Err(_) => {
+                    self.buffer.clear();
+                    self.sample_offset = 0;
+                    return Ok(());
+                }
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let spec = *decoded.spec();
+                    self.spec = spec;
+                    self.buffer = Self::copy_to_i16_buffer(decoded, spec);
+                    let len = self.buffer.samples().len();
+                    if samples_to_skip >= len {
+                        samples_to_skip -= len;
+                        continue;
+                    }
+                    // Jaga kesejajaran frame stereo (kelipatan jumlah kanal)
+                    self.sample_offset = (samples_to_skip / ch) * ch;
+                    return Ok(());
+                }
+                Err(SymError::DecodeError(_)) => {
+                    errors += 1;
+                    if errors > MAX_DECODE_RETRIES {
+                        return Err(SeekError::NotSupported {
+                            underlying_source: "SymphoniaFileSource decode error during seek",
+                        });
+                    }
+                }
+                Err(SymError::ResetRequired) => {
+                    self.decoder.reset();
+                }
+                Err(_) => {
+                    self.buffer.clear();
+                    self.sample_offset = 0;
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for SymphoniaFileSource {
+    type Item = i16;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.sample_offset >= self.buffer.samples().len() && !self.decode_next_packet() {
+            return None;
+        }
+        let s = self.buffer.samples()[self.sample_offset];
+        self.sample_offset += 1;
+        Some(s)
+    }
+}
+
+impl Source for SymphoniaFileSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        let rem = self.buffer.samples().len().saturating_sub(self.sample_offset);
+        if rem > 0 { Some(rem) } else { None }
+    }
+
+    fn channels(&self) -> u16 {
+        self.spec.channels.count().max(1) as u16
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.spec.rate.max(8000)
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.total_duration
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        let target = if let Some(dur) = self.total_duration {
+            if pos >= dur.saturating_sub(Duration::from_millis(50)) {
+                dur.saturating_sub(Duration::from_millis(50))
+            } else {
+                pos
+            }
+        } else {
+            pos
+        };
+
+        let time = Time::from(target.as_secs_f64());
+        let seeked = self
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            )
+            .or_else(|_| {
+                self.format.seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time,
+                        track_id: Some(self.track_id),
+                    },
+                )
+            })
+            .map_err(|_| SeekError::NotSupported {
+                underlying_source: "SymphoniaFileSource format seek failed",
+            })?;
+
+        self.refine_after_seek(seeked)
+    }
+}
 
 pub const SPECTRUM_BANDS: usize = 16;
 
@@ -599,5 +915,62 @@ mod tests {
             .expect("try_seek backward should succeed");
         let after_bwd = metered.next().expect("sample after backward seek");
         assert_eq!(after_bwd, input[44_100]);
+    }
+
+    #[test]
+    fn symphonia_file_source_end_to_end_seek_through_meter_and_sink() {
+        // Buat file WAV stereo 2 detik valid di temp dir untuk menguji rantai penuh:
+        // SymphoniaFileSource -> MeterSource -> rodio::Sink::try_seek
+        let sr: u32 = 44100;
+        let ch: u16 = 2;
+        let num_frames: u32 = sr * 2;
+        let data_bytes: u32 = num_frames * (ch as u32) * 2;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&ch.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+        wav.extend_from_slice(&(sr * (ch as u32) * 2).to_le_bytes());
+        wav.extend_from_slice(&(ch * 2).to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for f in 0..num_frames {
+            let v: i16 = if f < sr { 1000 } else { 12000 };
+            wav.extend_from_slice(&v.to_le_bytes());
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+
+        let tmp = std::env::temp_dir().join("ramp_test_seek.wav");
+        std::fs::write(&tmp, &wav).expect("write temp wav");
+
+        let src = SymphoniaFileSource::open(&tmp).expect("open wav via SymphoniaFileSource");
+        let meter = AudioMeter::new();
+        let dsp = DspHandle::new(DspConfig::default());
+        let mut metered = MeterSource::new(src, meter, dsp);
+
+        // Detik 0..1 berisi sampel 1000
+        let s0 = metered.next().unwrap();
+        assert_eq!(s0, 1000);
+
+        // Seek ke detik 1.2 -> harus langsung melompat ke sampel 12000!
+        metered
+            .try_seek(Duration::from_millis(1200))
+            .expect("seek to 1.2s");
+        let s1 = metered.next().unwrap();
+        assert_eq!(s1, 12000);
+
+        // Seek mundur ke detik 0.2 -> kembali ke 1000!
+        metered
+            .try_seek(Duration::from_millis(200))
+            .expect("seek back to 0.2s");
+        let s2 = metered.next().unwrap();
+        assert_eq!(s2, 1000);
+
+        drop(metered);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -1,4 +1,4 @@
-use crate::audio::{AudioMeter, MeterSource, SPECTRUM_BANDS};
+use crate::audio::{AudioMeter, MeterSource, SPECTRUM_BANDS, SymphoniaFileSource};
 use crate::dsp::{DspConfig, DspHandle, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB, EqPreset};
 use crate::library::{
     DecodedArt, ScanEvent, ThumbCache, is_supported_audio_file, load_library_cache,
@@ -19,10 +19,9 @@ use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui;
 use rfd::FileDialog;
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::{OutputStream, Sink};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -2433,53 +2432,50 @@ impl RampApp {
             return;
         };
 
-        match File::open(&track.path) {
-            Ok(file) => match Decoder::new(BufReader::with_capacity(256 * 1024, file)) {
-                Ok(source) => {
-                    self.sink.clear();
-                    self.meter.reset();
-                    self.apply_effective_volume();
-                    let metered =
-                        MeterSource::new(source, self.meter.clone(), self.dsp_handle.clone());
-                    self.sink.append(metered);
-                    self.sink.play();
+        match SymphoniaFileSource::open(&track.path) {
+            Ok(source) => {
+                self.sink.clear();
+                self.meter.reset();
+                self.apply_effective_volume();
+                let metered =
+                    MeterSource::new(source, self.meter.clone(), self.dsp_handle.clone());
+                self.sink.append(metered);
+                self.sink.play();
 
-                    self.index_aktif = Some(index);
-                    self.sedang_seek = None;
-                    if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
-                        self.queue_pos = Some(pos);
-                    }
-
-                    // Cover art, ambient blur, warna dominan, & lirik dimuat penuh di background thread (0-stall UI)
-                    self.lyrics = LyricsData::default();
-                    self.lyrics_scroll_y = 0.0;
-                    self.lyrics_target_y = 0.0;
-                    self.lyrics_manual_until = 0.0;
-                    self.lyric_anim_active = None;
-                    self.lyric_anim_prev = None;
-                    self.lyric_slide_t = 1.0;
-                    self.lyric_slide_dir = 1.0;
-                    self.lyric_focus_smooth = -1.0;
-                    self.art_rx = Some(spawn_now_playing_art(track.path.clone(), ctx.clone()));
-
-                    self.recently_played.retain(|p| p != &track.path);
-                    self.recently_played.insert(0, track.path.clone());
-                    if self.recently_played.len() > 60 {
-                        self.recently_played.truncate(60);
-                    }
-                    if self.tab_aktif == NavTab::Riwayat {
-                        self.cache_dirty = true;
-                    }
-                    self.simpan_config();
-
-                    self.status = format!(
-                        "{} — {} [{}]",
-                        track.artis, track.judul, track.tech_spec_short
-                    );
+                self.index_aktif = Some(index);
+                self.sedang_seek = None;
+                if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
+                    self.queue_pos = Some(pos);
                 }
-                Err(_) => self.status = format!("Gagal decode audio: {}", track.nama_file),
-            },
-            Err(_) => self.status = format!("Gagal membuka file: {}", track.nama_file),
+
+                // Cover art, ambient blur, warna dominan, & lirik dimuat penuh di background thread (0-stall UI)
+                self.lyrics = LyricsData::default();
+                self.lyrics_scroll_y = 0.0;
+                self.lyrics_target_y = 0.0;
+                self.lyrics_manual_until = 0.0;
+                self.lyric_anim_active = None;
+                self.lyric_anim_prev = None;
+                self.lyric_slide_t = 1.0;
+                self.lyric_slide_dir = 1.0;
+                self.lyric_focus_smooth = -1.0;
+                self.art_rx = Some(spawn_now_playing_art(track.path.clone(), ctx.clone()));
+
+                self.recently_played.retain(|p| p != &track.path);
+                self.recently_played.insert(0, track.path.clone());
+                if self.recently_played.len() > 60 {
+                    self.recently_played.truncate(60);
+                }
+                if self.tab_aktif == NavTab::Riwayat {
+                    self.cache_dirty = true;
+                }
+                self.simpan_config();
+
+                self.status = format!(
+                    "{} — {} [{}]",
+                    track.artis, track.judul, track.tech_spec_short
+                );
+            }
+            Err(err) => self.status = format!("{} ({})", err, track.nama_file),
         }
     }
 
