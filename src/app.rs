@@ -104,6 +104,9 @@ pub struct RampApp {
     // Navigasi & Pencarian
     tab_aktif: NavTab,
     grup_dipilih: Option<String>,
+    prev_tab_before_np: NavTab,
+    prev_grup_before_np: Option<String>,
+    prev_playlist_before_np: Option<usize>,
     cari: String,
     focus_search_next: bool,
     sort_by: SortBy,
@@ -223,6 +226,9 @@ impl RampApp {
             notice_toast: None,
             tab_aktif: NavTab::SemuaLagu,
             grup_dipilih: None,
+            prev_tab_before_np: NavTab::SemuaLagu,
+            prev_grup_before_np: None,
+            prev_playlist_before_np: None,
             cari: String::new(),
             focus_search_next: false,
             sort_by: cfg.sort_by,
@@ -337,6 +343,44 @@ impl RampApp {
             ));
         }
         self.simpan_config();
+    }
+
+    /// Buka layar Now Playing sambil mengingat tab, playlist, atau grup/album asal (ala Poweramp)
+    fn enter_now_playing(&mut self) {
+        if self.tab_aktif != NavTab::NowPlaying {
+            self.prev_tab_before_np = self.tab_aktif;
+            self.prev_grup_before_np = self.grup_dipilih.clone();
+            self.prev_playlist_before_np = self.selected_playlist;
+            self.tab_aktif = NavTab::NowPlaying;
+            self.view_transition = 0.0;
+            self.cache_dirty = true;
+        }
+    }
+
+    /// Kembali dari Now Playing persis ke tab + playlist/album/grup sebelumnya
+    fn exit_now_playing_to_previous(&mut self) {
+        let target_tab = if self.prev_tab_before_np == NavTab::NowPlaying {
+            NavTab::SemuaLagu
+        } else {
+            self.prev_tab_before_np
+        };
+        self.tab_aktif = target_tab;
+        self.grup_dipilih = self.prev_grup_before_np.clone();
+        self.selected_playlist = self
+            .prev_playlist_before_np
+            .filter(|&idx| idx < self.user_playlists.len());
+        self.renaming_playlist = false;
+        self.view_transition = 0.0;
+        self.cache_dirty = true;
+    }
+
+    /// Toggle buka/tutup Now Playing saat klik cover album di pojok kiri bawah
+    fn toggle_now_playing(&mut self) {
+        if self.tab_aktif == NavTab::NowPlaying {
+            self.exit_now_playing_to_previous();
+        } else {
+            self.enter_now_playing();
+        }
     }
 
     fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
@@ -5661,6 +5705,13 @@ impl eframe::App for RampApp {
                         self.simpan_config();
                     }
                 }
+                if !self.show_eq_window
+                    && !self.buka_kelola_folder
+                    && self.add_to_playlist_track.is_none()
+                    && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    self.exit_now_playing_to_previous();
+                }
             }
         }
 
@@ -5764,19 +5815,13 @@ impl eframe::App for RampApp {
                                                 );
                                             }
 
-                                            if art_resp
-                                                .on_hover_text(
-                                                    "Klik untuk buka/tutup tampilan Now Playing",
-                                                )
-                                                .clicked()
-                                            {
-                                                self.tab_aktif =
-                                                    if self.tab_aktif == NavTab::NowPlaying {
-                                                        NavTab::SemuaLagu
-                                                    } else {
-                                                        NavTab::NowPlaying
-                                                    };
-                                                self.cache_dirty = true;
+                                            let art_tip = if self.tab_aktif == NavTab::NowPlaying {
+                                                "Klik untuk kembali ke tampilan sebelumnya (Esc)"
+                                            } else {
+                                                "Klik untuk membuka tampilan Now Playing"
+                                            };
+                                            if art_resp.on_hover_text(art_tip).clicked() {
+                                                self.toggle_now_playing();
                                             }
 
                                             ui.add_space(10.0);
@@ -6262,7 +6307,9 @@ impl eframe::App for RampApp {
                                             )
                                             .clicked()
                                             {
-                                                if self.tab_aktif != tab
+                                                if tab == NavTab::NowPlaying {
+                                                    self.enter_now_playing();
+                                                } else if self.tab_aktif != tab
                                                     || self.grup_dipilih.is_some()
                                                     || self.selected_playlist.is_some()
                                                 {
