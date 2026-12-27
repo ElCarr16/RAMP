@@ -1,3 +1,4 @@
+use crate::dsp::DspConfig;
 use crate::playlist::UserPlaylist;
 use crate::theme::{AccentTheme, ThemeMode};
 use serde::{Deserialize, Serialize};
@@ -196,6 +197,8 @@ pub struct Config {
     pub favorites: HashSet<PathBuf>,
     pub recently_played: Vec<PathBuf>,
     pub user_playlists: Vec<UserPlaylist>,
+    pub dsp: DspConfig,
+    pub mini_always_on_top: bool,
 }
 
 impl Default for Config {
@@ -214,6 +217,8 @@ impl Default for Config {
             favorites: HashSet::new(),
             recently_played: Vec::new(),
             user_playlists: Vec::new(),
+            dsp: DspConfig::default(),
+            mini_always_on_top: true,
         }
     }
 }

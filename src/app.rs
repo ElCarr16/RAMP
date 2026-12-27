@@ -1,4 +1,5 @@
 use crate::audio::{AudioMeter, MeterSource, SPECTRUM_BANDS};
+use crate::dsp::{DspConfig, DspHandle, EqPreset, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB};
 use crate::library::{
     is_supported_audio_file, spawn_library_scan, spawn_now_playing_art, DecodedArt, ScanEvent,
     ThumbCache,
@@ -31,6 +32,12 @@ pub struct RampApp {
     _stream: OutputStream,
     sink: Sink,
     meter: AudioMeter,
+    dsp_handle: DspHandle,
+    dsp_config: DspConfig,
+    show_eq_window: bool,
+    mini_player_mode: bool,
+    mini_always_on_top: bool,
+    saved_window_size: egui::Vec2,
 
     // Pustaka & scan async
     daftar_folder: Vec<PathBuf>,
@@ -140,6 +147,9 @@ impl RampApp {
 
         let volume = cfg.volume.clamp(0.0, 1.5);
         sink.set_volume(volume);
+        let dsp_config = cfg.dsp;
+        let dsp_handle = DspHandle::new(dsp_config);
+        let mini_always_on_top = cfg.mini_always_on_top;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         apply_ramp_theme(ctx, cfg.theme_mode, cfg.accent);
 
@@ -153,6 +163,12 @@ impl RampApp {
             _stream,
             sink,
             meter,
+            dsp_handle,
+            dsp_config,
+            show_eq_window: false,
+            mini_player_mode: false,
+            mini_always_on_top,
+            saved_window_size: egui::vec2(1180.0, 740.0),
             daftar_folder,
             extra_files: Vec::new(),
             playlist: Vec::new(),
@@ -251,11 +267,69 @@ impl RampApp {
             favorites: self.favorites.clone(),
             recently_played: self.recently_played.clone(),
             user_playlists: self.user_playlists.clone(),
+            dsp: self.dsp_config,
+            mini_always_on_top: self.mini_always_on_top,
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
             let _ = fs::write(CONFIG_FILE, json);
         }
+    }
+
+    fn apply_dsp_change(&mut self, save: bool) {
+        self.dsp_handle.update(self.dsp_config);
+        if save {
+            self.simpan_config();
+        }
+    }
+
+    fn set_mini_player_mode(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.mini_player_mode == enabled {
+            return;
+        }
+        if enabled {
+            if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+                let sz = rect.size();
+                if sz.x >= 680.0 && sz.y >= 420.0 {
+                    self.saved_window_size = sz;
+                }
+            }
+            self.show_eq_window = false;
+            self.show_queue_drawer = false;
+            self.buka_kelola_folder = false;
+            self.add_to_playlist_track = None;
+            self.mini_player_mode = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(380.0, 168.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(452.0, 182.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                if self.mini_always_on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                },
+            ));
+        } else {
+            self.mini_player_mode = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::Normal,
+            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(900.0, 560.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.saved_window_size));
+        }
+    }
+
+    fn toggle_mini_always_on_top(&mut self, ctx: &egui::Context) {
+        self.mini_always_on_top = !self.mini_always_on_top;
+        if self.mini_player_mode {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                if self.mini_always_on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                },
+            ));
+        }
+        self.simpan_config();
     }
 
     fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
@@ -1681,7 +1755,8 @@ impl RampApp {
                     self.sink.clear();
                     self.meter.reset();
                     self.apply_effective_volume();
-                    let metered = MeterSource::new(source, self.meter.clone());
+                    let metered =
+                        MeterSource::new(source, self.meter.clone(), self.dsp_handle.clone());
                     self.sink.append(metered);
                     self.sink.play();
 
@@ -2417,6 +2492,7 @@ impl RampApp {
         let mut do_toggle_play = false;
         let mut do_toggle_fav = false;
         let mut do_open_add_playlist = false;
+        let mut do_toggle_eq = false;
         let mut do_toggle_queue = false;
         let mut switch_mode: Option<NowPlayingMode> = None;
         let mut jump_artist: Option<String> = None;
@@ -2574,6 +2650,7 @@ impl RampApp {
                                         pal,
                                         &mut do_toggle_fav,
                                         &mut do_open_add_playlist,
+                                        &mut do_toggle_eq,
                                         &mut do_toggle_queue,
                                         &mut switch_mode,
                                     );
@@ -2654,7 +2731,7 @@ impl RampApp {
                         ui.add_space(SPACE_MD);
 
                         ui.allocate_ui_with_layout(
-                            egui::vec2(avail.x.min(360.0), 30.0),
+                            egui::vec2(avail.x.min(460.0), 30.0),
                             egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                             |ui| {
                                 self.render_np_quick_actions(
@@ -2664,6 +2741,7 @@ impl RampApp {
                                     pal,
                                     &mut do_toggle_fav,
                                     &mut do_open_add_playlist,
+                                    &mut do_toggle_eq,
                                     &mut do_toggle_queue,
                                     &mut switch_mode,
                                 );
@@ -2820,6 +2898,7 @@ impl RampApp {
                                         pal,
                                         &mut do_toggle_fav,
                                         &mut do_open_add_playlist,
+                                        &mut do_toggle_eq,
                                         &mut do_toggle_queue,
                                         &mut switch_mode,
                                     );
@@ -3525,6 +3604,9 @@ impl RampApp {
         if do_open_add_playlist {
             self.add_to_playlist_track = Some(active_idx);
         }
+        if do_toggle_eq {
+            self.show_eq_window = !self.show_eq_window;
+        }
         if do_toggle_queue {
             self.show_queue_drawer = !self.show_queue_drawer;
         }
@@ -3698,6 +3780,7 @@ impl RampApp {
         pal: &ThemePalette,
         do_toggle_fav: &mut bool,
         do_open_add_playlist: &mut bool,
+        do_toggle_eq: &mut bool,
         do_toggle_queue: &mut bool,
         switch_mode: &mut Option<NowPlayingMode>,
     ) {
@@ -3705,8 +3788,8 @@ impl RampApp {
         let acc_soft = self.accent.soft_bg(pal.mode);
         let acc_border = self.accent.border_tint(pal.mode);
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACE_SM;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_XS);
 
             // Tombol Favorit
             let fav_bg = if is_fav {
@@ -3741,7 +3824,7 @@ impl RampApp {
                     .stroke(egui::Stroke::new(1.0_f32, fav_border))
                     .rounding(egui::Rounding::same(14.0)),
                 )
-                .on_hover_text("Tambah / hapus dari Favorit (L)")
+                .on_hover_text("Tambah / hapus dari Favorit (F)")
                 .clicked()
             {
                 *do_toggle_fav = true;
@@ -3766,6 +3849,52 @@ impl RampApp {
                 *do_open_add_playlist = true;
             }
 
+            // Tombol FiiO DSP / Equalizer
+            let eq_on = self.dsp_config.enabled;
+            let eq_lbl = if eq_on {
+                format!("EQ • {}", self.dsp_config.preset.label())
+            } else {
+                "EQ".to_string()
+            };
+            let eq_bg = if self.show_eq_window {
+                acc_soft
+            } else if eq_on {
+                pal.hires_gold_bg
+            } else {
+                pal.glass_card
+            };
+            let eq_border = if self.show_eq_window {
+                acc_border
+            } else if eq_on {
+                pal.hires_gold.linear_multiply(0.6)
+            } else {
+                pal.glass_border
+            };
+            let eq_txt_col = if self.show_eq_window {
+                acc_txt
+            } else if eq_on {
+                pal.hires_gold
+            } else {
+                pal.text_primary
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(eq_lbl)
+                            .size(11.5)
+                            .strong()
+                            .color(eq_txt_col),
+                    )
+                    .fill(eq_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, eq_border))
+                    .rounding(egui::Rounding::same(14.0)),
+                )
+                .on_hover_text("Buka FiiO DSP & Equalizer 10-Band (E)")
+                .clicked()
+            {
+                *do_toggle_eq = true;
+            }
+
             // Tombol Antrean
             let q_active = self.show_queue_drawer;
             if ui
@@ -3783,7 +3912,7 @@ impl RampApp {
                     ))
                     .rounding(egui::Rounding::same(14.0)),
                 )
-                .on_hover_text("Tampilkan / sembunyikan laci Antrean")
+                .on_hover_text("Tampilkan / sembunyikan laci Antrean (Q)")
                 .clicked()
             {
                 *do_toggle_queue = true;
@@ -4441,6 +4570,868 @@ impl RampApp {
             self.mulai_scan_async(ctx);
         }
     }
+
+    /// Jendela FiiO Music DSP & 10-Band Audiophile Graphic Equalizer
+    fn render_eq_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        if !self.show_eq_window {
+            return;
+        }
+
+        let acc_fill = self.accent.fill_accent(pal.mode);
+        let acc_txt = self.accent.text_accent(pal.mode);
+        let acc_soft = self.accent.soft_bg(pal.mode);
+        let acc_border = self.accent.border_tint(pal.mode);
+
+        let mut open = self.show_eq_window;
+        let mut dsp_changed = false;
+        let mut dsp_save = false;
+
+        let win_frame = egui::Frame::none()
+            .fill(pal.glass_modal)
+            .stroke(egui::Stroke::new(1.0_f32, pal.glass_border_strong))
+            .rounding(egui::Rounding::same(PANEL_RADIUS))
+            .shadow(egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 14.0),
+                blur: 32.0,
+                spread: 0.0,
+                color: pal.shadow_color,
+            })
+            .inner_margin(egui::Margin::same(18.0));
+
+        egui::Window::new("FiiO DSP • 10-Band Equalizer")
+            .id(egui::Id::new("ramp_fiio_eq_modal"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -18.0))
+            .fixed_size(egui::vec2(676.0, 486.0))
+            .frame(win_frame)
+            .show(ctx, |ui| {
+                let inner_w = ui.available_width();
+
+                // === HEADER BAR ===
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_SM;
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("FiiO DSP  •  10-Band Equalizer")
+                                    .strong()
+                                    .size(16.0)
+                                    .color(pal.text_primary),
+                            );
+                            let (badge_txt, badge_bg, badge_col) = if self.dsp_config.enabled {
+                                (
+                                    format!("AKTIF • {}", self.dsp_config.preset.label()),
+                                    pal.hires_gold_bg,
+                                    pal.hires_gold,
+                                )
+                            } else {
+                                ("BYPASS".to_string(), pal.glass_card, pal.text_muted)
+                            };
+                            egui::Frame::none()
+                                .fill(badge_bg)
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if self.dsp_config.enabled {
+                                        pal.hires_gold.linear_multiply(0.55)
+                                    } else {
+                                        pal.glass_border
+                                    },
+                                ))
+                                .rounding(egui::Rounding::same(10.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(badge_txt)
+                                            .strong()
+                                            .size(10.0)
+                                            .color(badge_col),
+                                    );
+                                });
+                        });
+                        ui.label(
+                            egui::RichText::new(
+                                "Real-time Biquad Peaking IIR • Soft-Limiter Transparan • L/R Balance",
+                            )
+                            .size(11.0)
+                            .color(pal.text_muted),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Tutup")
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                )
+                                .fill(pal.glass_elevated)
+                                .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                .rounding(egui::Rounding::same(12.0)),
+                            )
+                            .clicked()
+                        {
+                            open = false;
+                        }
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Reset")
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(pal.glass_card)
+                                .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                .rounding(egui::Rounding::same(12.0)),
+                            )
+                            .on_hover_text("Kembalikan semua band, Preamp, dan Balance ke 0")
+                            .clicked()
+                        {
+                            self.dsp_config.apply_preset(EqPreset::Flat);
+                            self.dsp_config.preamp_db = 0.0;
+                            self.dsp_config.balance = 0.0;
+                            dsp_changed = true;
+                            dsp_save = true;
+                        }
+
+                        // Master Power Toggle
+                        let is_on = self.dsp_config.enabled;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(if is_on { "EQ: ON" } else { "EQ: OFF" })
+                                        .strong()
+                                        .size(11.5)
+                                        .color(if is_on {
+                                            pal.text_on_accent
+                                        } else {
+                                            pal.text_secondary
+                                        }),
+                                )
+                                .fill(if is_on { acc_fill } else { pal.glass_elevated })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if is_on { acc_fill } else { pal.glass_border },
+                                ))
+                                .rounding(egui::Rounding::same(12.0)),
+                            )
+                            .on_hover_text("Aktifkan / Bypass pemrosesan Equalizer secara instan")
+                            .clicked()
+                        {
+                            self.dsp_config.enabled = !self.dsp_config.enabled;
+                            dsp_changed = true;
+                            dsp_save = true;
+                        }
+                    });
+                });
+
+                ui.add_space(SPACE_MD);
+
+                // === PRESET CHIPS BAR ===
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for preset in EqPreset::SELECTABLE {
+                        let active = self.dsp_config.preset == preset;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(preset.label())
+                                        .size(11.5)
+                                        .strong()
+                                        .color(if active { acc_txt } else { pal.text_secondary }),
+                                )
+                                .fill(if active { acc_soft } else { pal.glass_card })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if active { acc_border } else { pal.glass_border },
+                                ))
+                                .rounding(egui::Rounding::same(12.0)),
+                            )
+                            .clicked()
+                        {
+                            self.dsp_config.apply_preset(preset);
+                            if preset != EqPreset::Flat {
+                                self.dsp_config.enabled = true;
+                            }
+                            dsp_changed = true;
+                            dsp_save = true;
+                        }
+                    }
+                    if self.dsp_config.preset == EqPreset::Custom {
+                        egui::Frame::none()
+                            .fill(pal.hires_gold_bg)
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                pal.hires_gold.linear_multiply(0.6),
+                            ))
+                            .rounding(egui::Rounding::same(12.0))
+                            .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("Kustom")
+                                        .strong()
+                                        .size(11.5)
+                                        .color(pal.hires_gold),
+                                );
+                            });
+                    }
+                });
+
+                ui.add_space(SPACE_MD);
+
+                // === LIVE FREQUENCY RESPONSE CURVE ===
+                ramp_eq_curve_display(ui, &self.dsp_config, inner_w, 122.0, self.accent, pal);
+
+                ui.add_space(SPACE_MD);
+
+                // === 10-BAND VERTICAL FADERS ===
+                let col_w = (inner_w / EQ_BANDS as f32).floor();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for i in 0..EQ_BANDS {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(col_w, 198.0),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                let g = self.dsp_config.bands_db[i];
+                                let db_str = if g > 0.05 {
+                                    format!("+{:.1}", g)
+                                } else if g < -0.05 {
+                                    format!("{:.1}", g)
+                                } else {
+                                    "0.0".to_string()
+                                };
+                                let db_col = if !self.dsp_config.enabled {
+                                    pal.text_muted
+                                } else if g.abs() > 0.05 {
+                                    acc_txt
+                                } else {
+                                    pal.text_secondary
+                                };
+                                ui.label(
+                                    egui::RichText::new(db_str)
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(db_col),
+                                );
+
+                                let fader = ramp_vertical_eq_slider(
+                                    ui,
+                                    &mut self.dsp_config.bands_db[i],
+                                    148.0,
+                                    self.dsp_config.enabled,
+                                    self.accent,
+                                    pal,
+                                );
+                                if fader.changed() {
+                                    self.dsp_config.preset = EqPreset::Custom;
+                                    if !self.dsp_config.enabled {
+                                        self.dsp_config.enabled = true;
+                                    }
+                                    dsp_changed = true;
+                                }
+                                if fader.drag_stopped() || fader.clicked() || fader.double_clicked() {
+                                    dsp_save = true;
+                                }
+
+                                ui.label(
+                                    egui::RichText::new(EQ_LABELS[i])
+                                        .strong()
+                                        .size(10.5)
+                                        .color(pal.text_secondary),
+                                );
+                            },
+                        );
+                    }
+                });
+
+                ui.add_space(SPACE_SM);
+                ui.separator();
+                ui.add_space(SPACE_SM);
+
+                // === BOTTOM AUDIOPHILE CONTROLS: PREAMP & L/R BALANCE ===
+                let half_w = ((inner_w - SPACE_LG) * 0.5).max(200.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_LG;
+
+                    // Preamp Gain
+                    ui.allocate_ui(egui::vec2(half_w, 42.0), |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("PREAMP GAIN")
+                                        .strong()
+                                        .size(10.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let p_str = if self.dsp_config.preamp_db > 0.05 {
+                                            format!("+{:.1} dB", self.dsp_config.preamp_db)
+                                        } else {
+                                            format!("{:.1} dB", self.dsp_config.preamp_db)
+                                        };
+                                        let lbl = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(p_str)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(if self.dsp_config.enabled {
+                                                        acc_txt
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        if lbl
+                                            .on_hover_text("Klik ganda untuk reset Preamp ke 0.0 dB")
+                                            .double_clicked()
+                                        {
+                                            self.dsp_config.preamp_db = 0.0;
+                                            dsp_changed = true;
+                                            dsp_save = true;
+                                        }
+                                    },
+                                );
+                            });
+
+                            let mut pre = self.dsp_config.preamp_db;
+                            let sl = ramp_seek_bar(
+                                ui,
+                                &mut pre,
+                                EQ_MIN_DB,
+                                EQ_MAX_DB,
+                                half_w,
+                                true,
+                                self.accent,
+                                pal,
+                            );
+                            if sl.double_clicked() {
+                                self.dsp_config.preamp_db = 0.0;
+                                dsp_changed = true;
+                                dsp_save = true;
+                            } else if sl.changed() {
+                                let snapped = (pre * 2.0).round() / 2.0;
+                                self.dsp_config.preamp_db =
+                                    if snapped.abs() < 0.35 { 0.0 } else { snapped };
+                                if !self.dsp_config.enabled {
+                                    self.dsp_config.enabled = true;
+                                }
+                                dsp_changed = true;
+                            }
+                            if sl.drag_stopped() || sl.clicked() {
+                                dsp_save = true;
+                            }
+                        });
+                    });
+
+                    // L/R Channel Balance
+                    ui.allocate_ui(egui::vec2(half_w, 42.0), |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("CHANNEL BALANCE (L / R)")
+                                        .strong()
+                                        .size(10.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let b = self.dsp_config.balance;
+                                        let b_str = if b.abs() < 0.03 {
+                                            "Tengah (0%)".to_string()
+                                        } else if b < 0.0 {
+                                            format!("Kiri {:.0}%", b.abs() * 100.0)
+                                        } else {
+                                            format!("Kanan {:.0}%", b * 100.0)
+                                        };
+                                        let lbl = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(b_str)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(if b.abs() >= 0.03 {
+                                                        pal.hires_gold
+                                                    } else {
+                                                        pal.text_secondary
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        if lbl
+                                            .on_hover_text("Klik ganda untuk reset ke Tengah")
+                                            .double_clicked()
+                                        {
+                                            self.dsp_config.balance = 0.0;
+                                            dsp_changed = true;
+                                            dsp_save = true;
+                                        }
+                                    },
+                                );
+                            });
+
+                            let mut bal = self.dsp_config.balance;
+                            let sl = ramp_seek_bar(
+                                ui,
+                                &mut bal,
+                                -1.0,
+                                1.0,
+                                half_w,
+                                true,
+                                self.accent,
+                                pal,
+                            );
+                            if sl.double_clicked() {
+                                self.dsp_config.balance = 0.0;
+                                dsp_changed = true;
+                                dsp_save = true;
+                            } else if sl.changed() {
+                                self.dsp_config.balance = if bal.abs() < 0.04 { 0.0 } else { bal };
+                                dsp_changed = true;
+                            }
+                            if sl.drag_stopped() || sl.clicked() {
+                                dsp_save = true;
+                            }
+                        });
+                    });
+                });
+            });
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        self.show_eq_window = open;
+        if dsp_changed {
+            self.apply_dsp_change(dsp_save);
+        } else if dsp_save {
+            self.simpan_config();
+        }
+    }
+
+    /// Tampilan Mode Mini Player Kompak (Glassmorphism + Always-on-Top + One UI Wavy Seek)
+    fn render_mini_player(
+        &mut self,
+        ctx: &egui::Context,
+        pal: &ThemePalette,
+        is_playing: bool,
+        now_time: f64,
+    ) {
+        let acc_fill = self.accent.fill_accent(pal.mode);
+        let acc_txt = self.accent.text_accent(pal.mode);
+        let acc_soft = self.accent.soft_bg(pal.mode);
+        let acc_border = self.accent.border_tint(pal.mode);
+
+        let active_track = self
+            .index_aktif
+            .and_then(|i| self.playlist.get(i))
+            .cloned();
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::same(SPACE_SM)),
+            )
+            .show(ctx, |ui| {
+                let card_resp =
+                    glass_panel_frame(pal.glass_panel, egui::Margin::same(12.0), pal).show(
+                        ui,
+                        |ui| {
+                            let avail_w = ui.available_width();
+                            ui.set_min_size(ui.available_size());
+
+                            // === BARIS 1: COVER + INFO LAGU + AKSI MINI ===
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+
+                                // Cover Art 62x62 dengan hover play/pause & double-click expand
+                                let (art_rect, art_resp) = ui.allocate_exact_size(
+                                    egui::vec2(62.0, 62.0),
+                                    egui::Sense::click(),
+                                );
+                                if self.album_art.is_some() || self.album_art_prev.is_some() {
+                                    paint_cover_crossfade(
+                                        ui,
+                                        art_rect,
+                                        self.album_art_prev.as_ref(),
+                                        self.album_art.as_ref(),
+                                        self.art_fade,
+                                        10.0,
+                                    );
+                                } else {
+                                    ui.painter().rect(
+                                        art_rect,
+                                        egui::Rounding::same(10.0),
+                                        pal.glass_card,
+                                        egui::Stroke::new(1.0_f32, pal.glass_border),
+                                    );
+                                    ui.painter().text(
+                                        art_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "RAMP",
+                                        egui::FontId::proportional(12.0),
+                                        acc_txt,
+                                    );
+                                }
+                                ui.painter().rect_stroke(
+                                    art_rect,
+                                    egui::Rounding::same(10.0),
+                                    egui::Stroke::new(
+                                        1.0_f32,
+                                        if art_resp.hovered() {
+                                            acc_fill
+                                        } else {
+                                            pal.glass_border_strong
+                                        },
+                                    ),
+                                );
+                                if art_resp.double_clicked() {
+                                    self.set_mini_player_mode(ctx, false);
+                                } else if art_resp.clicked() {
+                                    self.toggle_play_pause(ctx);
+                                }
+                                art_resp.on_hover_text(
+                                    "Klik: Putar/Jeda • Klik ganda: Kembali ke Jendela Penuh",
+                                );
+
+                                // Judul, Artis, & Quality Badge
+                                let right_btns_w = 112.0;
+                                let info_w = (avail_w - 62.0 - 10.0 - right_btns_w - 8.0).max(90.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(info_w, 62.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        if let Some(ref tr) = active_track {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                ramp_quality_badge(ui, tr.quality, pal, true);
+                                                if is_playing {
+                                                    ramp_animated_eq(
+                                                        ui,
+                                                        true,
+                                                        now_time,
+                                                        self.accent,
+                                                        pal,
+                                                    );
+                                                }
+                                            });
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&tr.judul)
+                                                        .strong()
+                                                        .size(13.5)
+                                                        .color(pal.text_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&tr.artis)
+                                                        .size(11.5)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        } else {
+                                            ui.add_space(10.0);
+                                            ui.label(
+                                                egui::RichText::new("RAMP Mini Player")
+                                                    .strong()
+                                                    .size(13.5)
+                                                    .color(pal.text_primary),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new("Belum ada lagu diputar")
+                                                    .size(11.0)
+                                                    .color(pal.text_muted),
+                                            );
+                                        }
+                                    },
+                                );
+
+                                // Tombol Aksi Kanan Atas: PIN, EQ, Favorit, Expand
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                                        if ramp_mini_player_button(ui, true, self.accent, pal)
+                                            .clicked()
+                                        {
+                                            self.set_mini_player_mode(ctx, false);
+                                        }
+
+                                        // Pin Always-on-Top
+                                        let pinned = self.mini_always_on_top;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("PIN")
+                                                        .strong()
+                                                        .size(9.5)
+                                                        .color(if pinned {
+                                                            acc_txt
+                                                        } else {
+                                                            pal.text_muted
+                                                        }),
+                                                )
+                                                .fill(if pinned {
+                                                    acc_soft
+                                                } else {
+                                                    pal.glass_card
+                                                })
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    if pinned {
+                                                        acc_border
+                                                    } else {
+                                                        pal.glass_border
+                                                    },
+                                                ))
+                                                .rounding(egui::Rounding::same(8.0))
+                                                .min_size(egui::vec2(30.0, 28.0)),
+                                            )
+                                            .on_hover_text(if pinned {
+                                                "Always-on-Top AKTIF (klik untuk matikan)"
+                                            } else {
+                                                "Sematkan di atas jendela lain (Always-on-Top)"
+                                            })
+                                            .clicked()
+                                        {
+                                            self.toggle_mini_always_on_top(ctx);
+                                        }
+
+                                        // Toggle EQ Cepat
+                                        let eq_on = self.dsp_config.enabled;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("EQ")
+                                                        .strong()
+                                                        .size(9.5)
+                                                        .color(if eq_on {
+                                                            pal.hires_gold
+                                                        } else {
+                                                            pal.text_muted
+                                                        }),
+                                                )
+                                                .fill(if eq_on {
+                                                    pal.hires_gold_bg
+                                                } else {
+                                                    pal.glass_card
+                                                })
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    if eq_on {
+                                                        pal.hires_gold.linear_multiply(0.6)
+                                                    } else {
+                                                        pal.glass_border
+                                                    },
+                                                ))
+                                                .rounding(egui::Rounding::same(8.0))
+                                                .min_size(egui::vec2(28.0, 28.0)),
+                                            )
+                                            .on_hover_text("Klik: ON/OFF Equalizer (E)")
+                                            .clicked()
+                                        {
+                                            self.dsp_config.enabled = !self.dsp_config.enabled;
+                                            self.apply_dsp_change(true);
+                                            self.show_notice(
+                                                if self.dsp_config.enabled {
+                                                    format!(
+                                                        "EQ Aktif ({})",
+                                                        self.dsp_config.preset.label()
+                                                    )
+                                                } else {
+                                                    "EQ Bypass (OFF)".to_string()
+                                                },
+                                                now_time,
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.add_space(SPACE_SM);
+
+                            // === BARIS 2: ONE UI WAVY SEEK BAR ===
+                            let total = active_track
+                                .as_ref()
+                                .map(|t| t.durasi)
+                                .unwrap_or(Duration::ZERO);
+                            let total_detik = total.as_secs_f32().max(1.0);
+                            let mut pos_detik = self
+                                .sedang_seek
+                                .unwrap_or_else(|| self.sink.get_pos().as_secs_f32())
+                                .min(total_detik);
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    egui::RichText::new(format_durasi(Duration::from_secs_f32(
+                                        pos_detik,
+                                    )))
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(pal.text_secondary),
+                                );
+                                let seek_w = (avail_w - 86.0).max(80.0);
+                                let slider = ramp_oneui_seek_bar(
+                                    ui,
+                                    &mut pos_detik,
+                                    0.0,
+                                    total_detik,
+                                    seek_w,
+                                    self.index_aktif.is_some(),
+                                    self.seek_wave_amp,
+                                    now_time,
+                                    self.accent,
+                                    pal,
+                                );
+                                if slider.dragged() {
+                                    self.sedang_seek = Some(pos_detik);
+                                } else if slider.drag_stopped() || slider.clicked() {
+                                    let _ = self
+                                        .sink
+                                        .try_seek(Duration::from_secs_f32(pos_detik));
+                                    self.sedang_seek = None;
+                                }
+                                ui.label(
+                                    egui::RichText::new(format_durasi(total))
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(pal.text_secondary),
+                                );
+                            });
+
+                            ui.add_space(6.0);
+
+                            // === BARIS 3: TRANSPORT KOMPAK + FAVORIT + VOLUME ===
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+
+                                if let Some(ref tr) = active_track {
+                                    let is_fav = self.favorites.contains(&tr.path);
+                                    if ramp_heart_button(ui, is_fav, 26.0, pal).clicked() {
+                                        self.toggle_favorite_path(tr.path.clone());
+                                    }
+                                }
+
+                                if ramp_shuffle_button(ui, self.shuffle, self.accent, pal).clicked()
+                                {
+                                    self.shuffle = !self.shuffle;
+                                    self.simpan_config();
+                                }
+
+                                if ramp_skip_button(ui, false, 28.0, pal).clicked() {
+                                    self.putar_sebelumnya(ctx);
+                                }
+
+                                if ramp_play_button(ui, is_playing, 36.0, self.accent, pal)
+                                    .clicked()
+                                {
+                                    self.toggle_play_pause(ctx);
+                                }
+
+                                if ramp_skip_button(ui, true, 28.0, pal).clicked() {
+                                    if let Some(next_idx) = self.hitung_lagu_berikutnya(true) {
+                                        self.putar_lagu_internal(ctx, next_idx, true);
+                                    }
+                                }
+
+                                if ramp_repeat_button(ui, self.repeat, self.accent, pal).clicked() {
+                                    self.repeat = match self.repeat {
+                                        RepeatMode::Off => RepeatMode::All,
+                                        RepeatMode::All => RepeatMode::One,
+                                        RepeatMode::One => RepeatMode::Off,
+                                    };
+                                    self.simpan_config();
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let disp_vol = if self.muted { 0.0 } else { self.volume };
+                                        let steps = volume_to_steps(disp_vol);
+                                        ui.label(
+                                            egui::RichText::new(format!("{:03}", steps))
+                                                .monospace()
+                                                .strong()
+                                                .size(10.5)
+                                                .color(if self.muted {
+                                                    pal.danger_red
+                                                } else {
+                                                    acc_txt
+                                                }),
+                                        );
+
+                                        let mut sv = disp_vol;
+                                        let sl = ramp_seek_bar(
+                                            ui,
+                                            &mut sv,
+                                            0.0,
+                                            1.5,
+                                            68.0,
+                                            true,
+                                            self.accent,
+                                            pal,
+                                        );
+                                        if sl.changed() {
+                                            self.volume = sv;
+                                            self.muted = false;
+                                            self.apply_effective_volume();
+                                        }
+                                        if sl.drag_stopped() || sl.clicked() {
+                                            self.simpan_config();
+                                        }
+                                    },
+                                );
+                            });
+                        },
+                    );
+                paint_glass_specular_top(
+                    ui.painter(),
+                    card_resp.response.rect,
+                    PANEL_RADIUS,
+                    pal,
+                );
+
+                // Notice toast di mode Mini Player
+                if let Some((msg, until)) = &self.notice_toast {
+                    if now_time < *until {
+                        let rem = (*until - now_time) as f32;
+                        let alpha = (rem / 0.45).clamp(0.0, 1.0);
+                        paint_notice_toast(
+                            ctx,
+                            card_resp.response.rect,
+                            msg,
+                            alpha,
+                            self.accent,
+                            pal,
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                    } else {
+                        self.notice_toast = None;
+                    }
+                }
+            });
+    }
 }
 
 impl eframe::App for RampApp {
@@ -4559,11 +5550,20 @@ impl eframe::App for RampApp {
 
         let ctrl_f = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F));
         if ctrl_f {
+            if self.mini_player_mode {
+                self.set_mini_player_mode(ctx, false);
+            }
             if self.tab_aktif == NavTab::NowPlaying {
                 self.tab_aktif = NavTab::SemuaLagu;
                 self.cache_dirty = true;
             }
             self.focus_search_next = true;
+        }
+
+        let ctrl_m = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::M));
+        if ctrl_m {
+            let next_mini = !self.mini_player_mode;
+            self.set_mini_player_mode(ctx, next_mini);
         }
 
         if !ctx.wants_keyboard_input() {
@@ -4601,12 +5601,30 @@ impl eframe::App for RampApp {
                 self.apply_effective_volume();
                 self.simpan_config();
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::M)) {
+            if ctx.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::M)) {
                 self.muted = !self.muted;
                 self.apply_effective_volume();
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Q)) {
-                self.show_queue_drawer = !self.show_queue_drawer;
+            if ctx.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::E)) {
+                if self.mini_player_mode {
+                    self.dsp_config.enabled = !self.dsp_config.enabled;
+                    self.apply_dsp_change(true);
+                    self.show_notice(
+                        if self.dsp_config.enabled {
+                            format!("EQ Aktif ({})", self.dsp_config.preset.label())
+                        } else {
+                            "EQ Bypass (OFF)".to_string()
+                        },
+                        now_time,
+                    );
+                } else {
+                    self.show_eq_window = !self.show_eq_window;
+                }
+            }
+            if ctx.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::Q)) {
+                if !self.mini_player_mode {
+                    self.show_queue_drawer = !self.show_queue_drawer;
+                }
             }
             if ctx.input(|i| i.key_pressed(egui::Key::T)) {
                 let next_mode = match self.theme_mode {
@@ -4642,8 +5660,14 @@ impl eframe::App for RampApp {
         self.rebuild_view_cache_if_needed();
         self.rebuild_playlist_resolution_if_needed();
 
+        if self.mini_player_mode {
+            self.render_mini_player(ctx, &pal, is_playing, now_time);
+            return;
+        }
+
         self.render_folder_modal(ctx, &pal);
         self.render_add_to_playlist_modal(ctx, &pal, now_time);
+        self.render_eq_modal(ctx, &pal);
         self.render_queue_drawer(ctx, &pal);
 
         // === FLOATING GLASS TRANSPORT DOCK BAWAH ===
@@ -4665,9 +5689,9 @@ impl eframe::App for RampApp {
                         .show(ui, |ui| {
                             let total_w = ui.available_width();
                             ui.set_min_width(total_w);
-                            let left_w = (total_w * 0.29).clamp(210.0, 320.0);
-                            let right_w = (total_w * 0.24).clamp(210.0, 256.0);
-                            let center_w = (total_w - left_w - right_w - SPACE_MD * 2.0).max(260.0);
+                            let left_w = (total_w * 0.27).clamp(200.0, 300.0);
+                            let right_w = (total_w * 0.27).clamp(274.0, 306.0);
+                            let center_w = (total_w - left_w - right_w - SPACE_MD * 2.0).max(240.0);
 
                             ui.allocate_ui_with_layout(
                                 egui::vec2(total_w, 64.0),
@@ -5024,18 +6048,44 @@ impl eframe::App for RampApp {
                                         });
                                     });
 
-                                    // KOLOM KANAN: Queue Toggle + Kontrol Volume 120-Step
+                                    // KOLOM KANAN: EQ + Mini Player + Queue Toggle + Kontrol Volume 120-Step
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(right_w, 64.0),
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
                                             ui.set_min_width(right_w);
                                             ui.spacing_mut().item_spacing.x = 0.0;
-                                            let controls_w = 30.0 + 10.0 + 162.0;
+                                            let controls_w =
+                                                30.0 + 6.0 + 30.0 + 6.0 + 30.0 + 8.0 + 162.0;
                                             let pad = (right_w - controls_w).max(0.0);
                                             if pad > 0.0 {
                                                 ui.add_space(pad);
                                             }
+
+                                            if ramp_eq_button(
+                                                ui,
+                                                self.show_eq_window,
+                                                self.dsp_config.enabled,
+                                                self.accent,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.show_eq_window = !self.show_eq_window;
+                                            }
+                                            ui.add_space(6.0);
+
+                                            if ramp_mini_player_button(
+                                                ui,
+                                                self.mini_player_mode,
+                                                self.accent,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.set_mini_player_mode(ctx, true);
+                                            }
+                                            ui.add_space(6.0);
 
                                             if ramp_queue_button(
                                                 ui,
@@ -5047,7 +6097,7 @@ impl eframe::App for RampApp {
                                             {
                                                 self.show_queue_drawer = !self.show_queue_drawer;
                                             }
-                                            ui.add_space(10.0);
+                                            ui.add_space(8.0);
 
                                             let vol_ev = ramp_volume_control(
                                                 ui,

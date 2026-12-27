@@ -1,4 +1,5 @@
 use crate::audio::SPECTRUM_BANDS;
+use crate::dsp::{DspConfig, EQ_BANDS, EQ_FREQS, EQ_MAX_DB, EQ_MIN_DB};
 use crate::models::{
     format_durasi, volume_to_steps, ListViewMode, QualityTier, RepeatMode, MAX_VOLUME_STEPS,
 };
@@ -1981,4 +1982,412 @@ pub fn ramp_vinyl_deck(
     p.circle_filled(tip, 5.2, accent.fill_accent(pal.mode));
 
     resp
+}
+
+/// Tombol Toggle Equalizer & DSP 10-Band (FiiO-style)
+pub fn ramp_eq_button(
+    ui: &mut egui::Ui,
+    open: bool,
+    eq_enabled: bool,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let c = rect.center();
+    let p = ui.painter();
+
+    if open {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            accent.soft_bg(pal.mode),
+            egui::Stroke::new(1.0_f32, accent.border_tint(pal.mode)),
+        );
+    } else if eq_enabled {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            pal.hires_gold_bg,
+            egui::Stroke::new(1.0_f32, pal.hires_gold.linear_multiply(0.55)),
+        );
+    } else if resp.hovered() {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            pal.glass_elevated,
+            egui::Stroke::new(1.0_f32, pal.glass_border),
+        );
+    }
+
+    let col = if open {
+        accent.text_accent(pal.mode)
+    } else if eq_enabled {
+        pal.hires_gold
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+
+    // 3 garis fader vertikal + titik knob
+    let st = egui::Stroke::new(1.6_f32, col);
+    let cols = [(-5.0_f32, -2.5_f32), (0.0_f32, 2.5_f32), (5.0_f32, -1.0_f32)];
+    for (dx, knob_y) in cols {
+        p.line_segment(
+            [egui::pos2(c.x + dx, c.y - 6.0), egui::pos2(c.x + dx, c.y + 6.0)],
+            st,
+        );
+        p.circle_filled(egui::pos2(c.x + dx, c.y + knob_y), 2.1, col);
+    }
+
+    // Titik indikator aktif di kanan atas jika EQ menyala
+    if eq_enabled {
+        p.circle_filled(
+            egui::pos2(rect.right() - 5.5, rect.top() + 5.5),
+            2.4,
+            pal.hires_gold,
+        );
+    }
+
+    resp.on_hover_text(if eq_enabled {
+        "FiiO DSP & Equalizer 10-Band • AKTIF (E)"
+    } else {
+        "FiiO DSP & Equalizer 10-Band (E)"
+    })
+}
+
+/// Tombol Toggle Mode Mini Player (Picture-in-Picture kompak)
+pub fn ramp_mini_player_button(
+    ui: &mut egui::Ui,
+    is_mini: bool,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let c = rect.center();
+    let p = ui.painter();
+
+    if is_mini {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            accent.soft_bg(pal.mode),
+            egui::Stroke::new(1.0_f32, accent.border_tint(pal.mode)),
+        );
+    } else if resp.hovered() {
+        p.rect(
+            rect.shrink(1.5),
+            egui::Rounding::same(8.0),
+            pal.glass_elevated,
+            egui::Stroke::new(1.0_f32, pal.glass_border),
+        );
+    }
+
+    let col = if is_mini {
+        accent.text_accent(pal.mode)
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+
+    let outer = egui::Rect::from_center_size(c, egui::vec2(15.0, 12.0));
+    p.rect_stroke(outer, egui::Rounding::same(2.5), egui::Stroke::new(1.5_f32, col));
+    if is_mini {
+        // Ikon expand ke jendela penuh (panah diagonal ke kiri-atas)
+        let tip = egui::pos2(outer.left() + 3.0, outer.top() + 2.5);
+        p.line_segment(
+            [egui::pos2(outer.right() - 3.0, outer.bottom() - 2.5), tip],
+            egui::Stroke::new(1.5_f32, col),
+        );
+        p.line_segment([tip, egui::pos2(tip.x + 4.0, tip.y)], egui::Stroke::new(1.5_f32, col));
+        p.line_segment([tip, egui::pos2(tip.x, tip.y + 4.0)], egui::Stroke::new(1.5_f32, col));
+    } else {
+        // Ikon kotak mini di sudut kanan bawah (PiP)
+        let pip = egui::Rect::from_min_max(
+            egui::pos2(c.x + 0.5, c.y + 0.0),
+            egui::pos2(outer.right() - 2.0, outer.bottom() - 2.0),
+        );
+        p.rect_filled(pip, egui::Rounding::same(1.2), col);
+    }
+
+    resp.on_hover_text(if is_mini {
+        "Kembali ke Jendela Penuh (Ctrl+M)"
+    } else {
+        "Mode Mini Player Kompak (Ctrl+M)"
+    })
+}
+
+/// Kanvas Kurva Respons Frekuensi EQ 10-Band real-time ala FiiO Music
+pub fn ramp_eq_curve_display(
+    ui: &mut egui::Ui,
+    dsp: &DspConfig,
+    width: f32,
+    height: f32,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let p = ui.painter();
+
+    let bg = match pal.mode {
+        ThemeMode::Dark => egui::Color32::from_rgba_unmultiplied(8, 12, 22, 210),
+        ThemeMode::Light => egui::Color32::from_rgba_unmultiplied(238, 244, 252, 215),
+    };
+    p.rect(
+        rect,
+        egui::Rounding::same(12.0),
+        bg,
+        egui::Stroke::new(1.0_f32, pal.glass_border_strong),
+    );
+    paint_glass_specular_top(p, rect, 12.0, pal);
+
+    let plot = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 34.0, rect.top() + 12.0),
+        egui::pos2(rect.right() - 14.0, rect.bottom() - 12.0),
+    );
+    let min_f_log = 20.0_f32.ln();
+    let max_f_log = 20000.0_f32.ln();
+    let span_f = max_f_log - min_f_log;
+
+    let freq_to_x = |f: f32| -> f32 {
+        let t = ((f.ln() - min_f_log) / span_f).clamp(0.0, 1.0);
+        plot.left() + t * plot.width()
+    };
+    let db_to_y = |db: f32| -> f32 {
+        let clamped = db.clamp(EQ_MIN_DB - 2.0, EQ_MAX_DB + 2.0);
+        let t = (clamped - (EQ_MIN_DB - 2.0)) / ((EQ_MAX_DB + 2.0) - (EQ_MIN_DB - 2.0));
+        plot.bottom() - t * plot.height()
+    };
+
+    // Grid horizontal dB (+12, +6, 0, -6, -12)
+    for &db in &[12.0_f32, 6.0, 0.0, -6.0, -12.0] {
+        let y = db_to_y(db);
+        let is_zero = db.abs() < 0.01;
+        let stroke_col = if is_zero {
+            pal.glass_border_strong
+        } else {
+            pal.glass_divider
+        };
+        p.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(if is_zero { 1.1_f32 } else { 0.7_f32 }, stroke_col),
+        );
+        let lbl = if db > 0.0 {
+            format!("+{:.0}", db)
+        } else {
+            format!("{:.0}", db)
+        };
+        p.text(
+            egui::pos2(plot.left() - 6.0, y),
+            egui::Align2::RIGHT_CENTER,
+            lbl,
+            egui::FontId::monospace(9.0),
+            if is_zero {
+                pal.text_secondary
+            } else {
+                pal.text_muted
+            },
+        );
+    }
+
+    // Grid vertikal di setiap band ISO
+    for &f in &EQ_FREQS {
+        let x = freq_to_x(f);
+        p.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(0.6_f32, pal.glass_divider),
+        );
+    }
+
+    // Evaluasi kurva respons magnitudo analitik (120 titik logaritmik)
+    let samples = 120usize;
+    let mut curve_pts = Vec::with_capacity(samples);
+    let zero_y = db_to_y(0.0);
+    for i in 0..samples {
+        let t = i as f32 / (samples - 1) as f32;
+        let freq = (min_f_log + t * span_f).exp();
+        let db = dsp.magnitude_db_at(freq, 48000.0);
+        curve_pts.push(egui::pos2(plot.left() + t * plot.width(), db_to_y(db)));
+    }
+
+    let line_col = if dsp.enabled {
+        accent.fill_accent(pal.mode)
+    } else {
+        pal.text_muted
+    };
+
+    // Pita isi bercahaya antara kurva dan garis 0 dB
+    if dsp.enabled {
+        let fill_col = egui::Color32::from_rgba_unmultiplied(
+            line_col.r(),
+            line_col.g(),
+            line_col.b(),
+            match pal.mode {
+                ThemeMode::Dark => 42,
+                ThemeMode::Light => 32,
+            },
+        );
+        for w in curve_pts.windows(2) {
+            let a = w[0];
+            let b = w[1];
+            let quad = vec![
+                egui::pos2(a.x, zero_y),
+                a,
+                b,
+                egui::pos2(b.x, zero_y),
+            ];
+            p.add(egui::Shape::convex_polygon(quad, fill_col, egui::Stroke::NONE));
+        }
+
+        // Glow luar lembut di belakang kurva
+        let glow_col = egui::Color32::from_rgba_unmultiplied(
+            line_col.r(),
+            line_col.g(),
+            line_col.b(),
+            60,
+        );
+        p.add(egui::Shape::line(
+            curve_pts.clone(),
+            egui::Stroke::new(5.5_f32, glow_col),
+        ));
+    }
+
+    // Garis kurva utama
+    p.add(egui::Shape::line(
+        curve_pts,
+        egui::Stroke::new(if dsp.enabled { 2.2_f32 } else { 1.4_f32 }, line_col),
+    ));
+
+    // Titik node di 10 frekuensi tengah
+    for i in 0..EQ_BANDS {
+        let x = freq_to_x(EQ_FREQS[i]);
+        let db = dsp.magnitude_db_at(EQ_FREQS[i], 48000.0);
+        let y = db_to_y(db);
+        if dsp.enabled {
+            let boosted = dsp.bands_db[i].abs() > 0.1;
+            let dot_col = if boosted {
+                pal.hires_gold
+            } else {
+                line_col
+            };
+            p.circle_filled(
+                egui::pos2(x, y),
+                5.5,
+                egui::Color32::from_rgba_unmultiplied(dot_col.r(), dot_col.g(), dot_col.b(), 44),
+            );
+            p.circle_filled(egui::pos2(x, y), 3.0, dot_col);
+        } else {
+            p.circle_filled(egui::pos2(x, zero_y), 2.2, pal.text_muted);
+        }
+    }
+}
+
+/// Fader EQ Vertikal Presisi (tengah = 0 dB, klik ganda = reset 0 dB, scroll = ±0.5 dB)
+pub fn ramp_vertical_eq_slider(
+    ui: &mut egui::Ui,
+    value_db: &mut f32,
+    height: f32,
+    enabled: bool,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let (rect, mut resp) =
+        ui.allocate_exact_size(egui::vec2(28.0, height), egui::Sense::click_and_drag());
+
+    let pad_y = 9.0_f32;
+    let rail_top = rect.top() + pad_y;
+    let rail_bottom = rect.bottom() - pad_y;
+    let rail_h = (rail_bottom - rail_top).max(20.0);
+    let center_x = rect.center().x;
+
+    let mut changed = false;
+    if resp.double_clicked() {
+        *value_db = 0.0;
+        changed = true;
+    } else if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let frac = ((rail_bottom - pos.y) / rail_h).clamp(0.0, 1.0);
+            let raw = EQ_MIN_DB + frac * (EQ_MAX_DB - EQ_MIN_DB);
+            // Snap halus ke 0.5 dB (dan magnet kuat dekat 0.0 dB)
+            let snapped = (raw * 2.0).round() / 2.0;
+            *value_db = if snapped.abs() < 0.35 { 0.0 } else { snapped };
+            changed = true;
+        }
+    } else if resp.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll.abs() > 0.5 {
+            let step = if scroll > 0.0 { 0.5 } else { -0.5 };
+            *value_db = (*value_db + step).clamp(EQ_MIN_DB, EQ_MAX_DB);
+            changed = true;
+        }
+    }
+    if changed {
+        resp.mark_changed();
+    }
+
+    let p = ui.painter();
+    let frac = ((*value_db - EQ_MIN_DB) / (EQ_MAX_DB - EQ_MIN_DB)).clamp(0.0, 1.0);
+    let zero_y = rail_bottom - 0.5 * rail_h;
+    let thumb_y = rail_bottom - frac * rail_h;
+
+    // Tanda garis tengah 0 dB
+    p.line_segment(
+        [egui::pos2(center_x - 8.5, zero_y), egui::pos2(center_x + 8.5, zero_y)],
+        egui::Stroke::new(1.0_f32, pal.glass_border_strong),
+    );
+
+    // Rel vertikal kaca
+    let rail_rect = egui::Rect::from_min_max(
+        egui::pos2(center_x - 2.4, rail_top),
+        egui::pos2(center_x + 2.4, rail_bottom),
+    );
+    p.rect_filled(rail_rect, egui::Rounding::same(2.4), pal.track_rail);
+
+    // Isi aktif dari 0 dB ke posisi fader
+    let fill_col = if enabled {
+        if *value_db > 0.05 {
+            accent.fill_accent(pal.mode)
+        } else if *value_db < -0.05 {
+            pal.sq_teal
+        } else {
+            accent.fill_accent(pal.mode)
+        }
+    } else {
+        pal.text_muted
+    };
+
+    let fill_top = thumb_y.min(zero_y);
+    let fill_bot = thumb_y.max(zero_y);
+    if (fill_bot - fill_top) > 1.0 {
+        let active_rect = egui::Rect::from_min_max(
+            egui::pos2(center_x - 2.4, fill_top),
+            egui::pos2(center_x + 2.4, fill_bot),
+        );
+        p.rect_filled(active_rect, egui::Rounding::same(2.4), fill_col);
+    }
+
+    // Thumb fader kaca + glow saat hover/drag
+    let active = resp.hovered() || resp.dragged();
+    if active && enabled {
+        p.circle_filled(
+            egui::pos2(center_x, thumb_y),
+            11.0,
+            egui::Color32::from_rgba_unmultiplied(fill_col.r(), fill_col.g(), fill_col.b(), 44),
+        );
+    }
+    let knob_r = if active { 7.5 } else { 6.5 };
+    let knob_fill = match pal.mode {
+        ThemeMode::Dark => egui::Color32::from_rgb(242, 246, 255),
+        ThemeMode::Light => egui::Color32::WHITE,
+    };
+    p.circle_filled(egui::pos2(center_x, thumb_y), knob_r, knob_fill);
+    p.circle_stroke(
+        egui::pos2(center_x, thumb_y),
+        knob_r,
+        egui::Stroke::new(1.5_f32, fill_col),
+    );
+    p.circle_filled(egui::pos2(center_x, thumb_y), 2.3, fill_col);
+
+    resp.on_hover_text("Geser / Scroll: ±0.5 dB • Klik ganda: Reset 0.0 dB")
 }

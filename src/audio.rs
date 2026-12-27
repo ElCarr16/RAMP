@@ -1,3 +1,4 @@
+use crate::dsp::{DspHandle, DspProcessor};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::f32::consts::TAU;
@@ -64,11 +65,13 @@ impl AudioMeter {
 
 const WINDOW_FRAMES: usize = 512;
 
-/// Wrapper `rodio::Source` yang menyadap sampel PCM secara real-time tanpa mengubah suara
-/// dan meneruskan `try_seek` agar fungsi seek bar tetap berjalan presisi.
+/// Wrapper `rodio::Source` yang memproses DSP (10-Band EQ + Preamp + Balance) dan menyadap
+/// sampel PCM secara real-time, serta meneruskan `try_seek` agar fungsi seek bar tetap presisi.
 pub struct MeterSource<S> {
     inner: S,
     meter: AudioMeter,
+    dsp: DspProcessor,
+    sync_counter: usize,
     channels: usize,
     sample_rate: f32,
     ch_cursor: usize,
@@ -86,7 +89,7 @@ impl<S> MeterSource<S>
 where
     S: Source<Item = i16>,
 {
-    pub fn new(inner: S, meter: AudioMeter) -> Self {
+    pub fn new(inner: S, meter: AudioMeter, dsp_handle: DspHandle) -> Self {
         let channels = (inner.channels() as usize).max(1);
         let sample_rate = (inner.sample_rate() as f32).max(8000.0);
         let mut goertzel_coeff = [0.0_f32; SPECTRUM_BANDS];
@@ -95,10 +98,13 @@ where
             let omega = TAU * clamped / sample_rate;
             goertzel_coeff[i] = 2.0 * omega.cos();
         }
+        let dsp = DspProcessor::new(dsp_handle, sample_rate);
 
         Self {
             inner,
             meter,
+            dsp,
+            sync_counter: 0,
             channels,
             sample_rate,
             ch_cursor: 0,
@@ -161,6 +167,7 @@ where
         if ch != self.channels || (sr - self.sample_rate).abs() > 1.0 {
             self.channels = ch;
             self.sample_rate = sr;
+            self.dsp.set_sample_rate(sr);
             for (i, &freq) in BAND_FREQS.iter().enumerate() {
                 let clamped = freq.min(sr * 0.45);
                 let omega = TAU * clamped / sr;
@@ -178,8 +185,16 @@ where
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let sample = self.inner.next()?;
-        let norm = sample as f32 / 32768.0;
+        let raw_sample = self.inner.next()?;
+        if self.sync_counter == 0 {
+            self.dsp.sync_if_changed();
+        }
+        self.sync_counter = (self.sync_counter + 1) & 63;
+
+        let ch_idx = if self.channels == 1 { 0 } else { self.ch_cursor };
+        let norm_in = raw_sample as f32 / 32768.0;
+        let norm = self.dsp.process_sample(norm_in, ch_idx);
+        let out_sample = (norm * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
         let abs_v = norm.abs();
 
         if self.channels == 1 {
@@ -218,7 +233,7 @@ where
             }
         }
 
-        Some(sample)
+        Some(out_sample)
     }
 }
 
@@ -249,6 +264,7 @@ where
         self.sum_sq_r = 0.0;
         self.peak_l = 0.0;
         self.peak_r = 0.0;
+        self.dsp.reset_state();
         let res = self.inner.try_seek(pos);
         self.refresh_params_if_needed();
         res

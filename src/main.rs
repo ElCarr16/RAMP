@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod dsp;
 mod library;
 mod library_views;
 mod lyrics;
