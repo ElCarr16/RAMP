@@ -2236,9 +2236,13 @@ impl RampApp {
         let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
         if drag_src.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.pl_drag_src = None;
+            }
         }
+        let drag_src = self.pl_drag_src;
 
-        egui::ScrollArea::vertical()
+        let scroll_out = egui::ScrollArea::vertical()
             .id_salt("ramp_playlist_detail_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, row_h, total_entries, |ui, range| {
@@ -2582,6 +2586,28 @@ impl RampApp {
                     }
                 }
             });
+
+        // Auto-scroll halus saat menyeret lagu ke tepi atas/bawah daftar playlist panjang
+        if drag_src.is_some() {
+            if let Some(pp) = pointer_pos {
+                let vp = scroll_out.inner_rect;
+                let edge = 38.0_f32;
+                let speed = if pp.y < vp.top() + edge && pp.y >= vp.top() - 24.0 {
+                    let k = ((vp.top() + edge - pp.y) / edge).clamp(0.0, 1.0);
+                    Some(9.0 * k)
+                } else if pp.y > vp.bottom() - edge && pp.y <= vp.bottom() + 24.0 {
+                    let k = ((pp.y - (vp.bottom() - edge)) / edge).clamp(0.0, 1.0);
+                    Some(-9.0 * k)
+                } else {
+                    None
+                };
+                if let Some(dy) = speed {
+                    let mut st = scroll_out.state;
+                    st.offset.y = (st.offset.y - dy).max(0.0);
+                    st.store(ctx, scroll_out.id);
+                }
+            }
+        }
 
         // Ghost floating pill mengikuti kursor saat men-drag lagu
         if let Some(src) = self.pl_drag_src {
@@ -6575,6 +6601,7 @@ impl eframe::App for RampApp {
             || self.art_fade < 1.0
             || self.view_transition < 1.0
             || self.lyric_slide_t < 1.0
+            || self.pl_drag_src.is_some()
             || (self.view_zoom_visual - self.list_view_mode.index() as f32).abs() > 0.005
             || self.zoom_toast_alpha > 0.01
             || (!is_playing && (self.seek_wave_amp > 0.01 || self.vinyl_arm_pos > 0.01))
@@ -7384,6 +7411,7 @@ impl eframe::App for RampApp {
                                                     self.tab_aktif = tab;
                                                     self.grup_dipilih = None;
                                                     self.selected_playlist = None;
+                                                    self.pl_drag_src = None;
                                                     self.renaming_playlist = false;
                                                     self.view_transition = 0.0;
                                                     self.cache_dirty = true;

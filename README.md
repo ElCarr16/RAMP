@@ -155,7 +155,7 @@ cargo test
    ```powershell
    & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "installer\RAMP.iss"
    ```
-   The Windows Setup Wizard will be generated at `installer/output/RAMP-Setup-0.1.0.exe` (includes Start Menu & optional Desktop shortcuts, custom RAMP icon, and clean Windows uninstaller).
+   The Windows Setup Wizard will be generated at `installer/output/RAMP-Setup-0.1.1.exe` (includes Start Menu & optional Desktop shortcuts, custom RAMP icon, and clean Windows uninstaller).
 
 ---
 
