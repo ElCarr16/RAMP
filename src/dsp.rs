@@ -261,7 +261,9 @@ pub struct DspProcessor {
     sample_rate: f32,
     cfg: DspConfig,
     coeffs: [BiquadCoeffs; EQ_BANDS],
-    active_bands: [bool; EQ_BANDS],
+    active_indices: [usize; EQ_BANDS],
+    active_count: usize,
+    passthrough: bool,
     preamp_lin: f32,
     bal_l: f32,
     bal_r: f32,
@@ -279,7 +281,9 @@ impl DspProcessor {
             sample_rate: sample_rate.max(8000.0),
             cfg,
             coeffs: [BiquadCoeffs::IDENTITY; EQ_BANDS],
-            active_bands: [false; EQ_BANDS],
+            active_indices: [0; EQ_BANDS],
+            active_count: 0,
+            passthrough: true,
             preamp_lin: 1.0,
             bal_l: 1.0,
             bal_r: 1.0,
@@ -330,23 +334,34 @@ impl DspProcessor {
         self.bal_l = if b > 0.0 { 1.0 - b } else { 1.0 };
         self.bal_r = if b < 0.0 { 1.0 + b } else { 1.0 };
 
+        self.active_count = 0;
         for i in 0..EQ_BANDS {
             let g = self.cfg.bands_db[i].clamp(EQ_MIN_DB, EQ_MAX_DB);
             if g.abs() >= 0.02 {
                 self.coeffs[i] = BiquadCoeffs::peaking(EQ_FREQS[i], self.sample_rate, g, EQ_Q);
-                self.active_bands[i] = true;
+                self.active_indices[self.active_count] = i;
+                self.active_count += 1;
             } else {
                 self.coeffs[i] = BiquadCoeffs::IDENTITY;
-                self.active_bands[i] = false;
             }
         }
+
+        let eq_needed =
+            self.cfg.enabled && (self.active_count > 0 || self.cfg.preamp_db.abs() >= 0.02);
+        let bal_needed = b.abs() >= 0.005;
+        self.passthrough = !eq_needed && !bal_needed;
+    }
+
+    #[inline]
+    pub fn is_passthrough(&self) -> bool {
+        self.passthrough
     }
 
     #[inline]
     pub fn process_sample(&mut self, x: f32, channel: usize) -> f32 {
-        // Tetap terapkan balance meski EQ dimatikan jika user menggeser balance?
-        // Mengikuti perilaku FiiO Music: Master switch DSP mengontrol EQ + Preamp,
-        // sedangkan L/R Channel Balance selalu aktif (0.0 = transparan penuh).
+        if self.passthrough {
+            return x;
+        }
         let mut y = x;
 
         if self.cfg.enabled {
@@ -356,10 +371,9 @@ impl DspProcessor {
             } else {
                 &mut self.state_r
             };
-            for i in 0..EQ_BANDS {
-                if self.active_bands[i] {
-                    y = states[i].process(y, &self.coeffs[i]);
-                }
+            for k in 0..self.active_count {
+                let idx = self.active_indices[k];
+                y = states[idx].process(y, &self.coeffs[idx]);
             }
         }
 

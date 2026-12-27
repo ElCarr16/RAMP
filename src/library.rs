@@ -1,3 +1,4 @@
+use crate::lyrics::{load_lyrics_for_track, LyricsData};
 use crate::models::{format_durasi, QualityTier, Track};
 use eframe::egui;
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
@@ -312,24 +313,27 @@ pub fn spawn_library_scan(
     rx
 }
 
-/// Hasil decode artwork di background thread
+/// Hasil decode artwork & lirik di background thread (0-stall di UI thread saat ganti lagu)
 pub struct DecodedArt {
     pub path: PathBuf,
     pub cover: Option<egui::ColorImage>,
     pub bg_blur: Option<egui::ColorImage>,
     pub dominant_color: Option<egui::Color32>,
+    pub lyrics: LyricsData,
 }
 
-/// Memuat cover resolusi tinggi & ambient blur secara non-blocking
+/// Memuat cover resolusi tinggi, ambient blur, warna dominan, & lirik secara non-blocking
 pub fn spawn_now_playing_art(path: PathBuf, ctx: egui::Context) -> Receiver<DecodedArt> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let lyrics = load_lyrics_for_track(&path);
         let (cover, bg_blur, dominant_color) = decode_cover_and_blur(&path);
         let _ = tx.send(DecodedArt {
             path,
             cover,
             bg_blur,
             dominant_color,
+            lyrics,
         });
         ctx.request_repaint();
     });
@@ -500,8 +504,9 @@ impl ThumbCache {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        // Batasi unggah tekstur ke GPU maks 2 per frame agar scroll grid tetap 60 FPS tanpa frame-drop
         let mut count = 0;
-        while count < 8 {
+        while count < 2 {
             let Ok((path, maybe_img)) = self.res_rx.try_recv() else {
                 break;
             };
@@ -525,6 +530,9 @@ impl ThumbCache {
             }
             self.loaded.insert(path, tex);
             count += 1;
+        }
+        if !self.pending.is_empty() && count > 0 {
+            ctx.request_repaint();
         }
     }
 

@@ -5,7 +5,7 @@ use crate::library::{
     save_library_cache_async, spawn_library_scan, spawn_now_playing_art,
 };
 use crate::library_views::{paint_zoom_toast, render_poweramp_categories, render_poweramp_tracks};
-use crate::lyrics::{LyricsData, load_lyrics_for_track};
+use crate::lyrics::LyricsData;
 use crate::models::{
     Config, DisplayRow, GroupCard, ListViewMode, MAX_VOLUME_STEPS, NavTab, NowPlayingMode,
     PlaylistSortBy, QualityTier, RepeatMode, SortBy, Track, config_file_path, format_durasi,
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 44.0;
@@ -35,6 +36,7 @@ pub struct RampApp {
     meter: AudioMeter,
     dsp_handle: DspHandle,
     dsp_config: DspConfig,
+    config_tx: Sender<(PathBuf, Config)>,
     show_eq_window: bool,
     mini_player_mode: bool,
     mini_always_on_top: bool,
@@ -162,6 +164,27 @@ impl RampApp {
         let dsp_config = cfg.dsp;
         let dsp_handle = DspHandle::new(dsp_config);
         let mini_always_on_top = cfg.mini_always_on_top;
+
+        // Thread penulis config.json asinkron agar simpan_config() tidak pernah memblokir UI/audio
+        let (config_tx, config_rx) = mpsc::channel::<(PathBuf, Config)>();
+        thread::spawn(move || {
+            while let Ok(mut pending) = config_rx.recv() {
+                // Coalesce penulisan beruntun (mis. saat geser volume/EQ cepat) -> cukup tulis versi terbaru
+                while let Ok(newer) = config_rx.try_recv() {
+                    pending = newer;
+                }
+                let (path, cfg_data) = pending;
+                if let Ok(json) = serde_json::to_string_pretty(&cfg_data) {
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
+                    let _ = fs::write(path, json);
+                }
+            }
+        });
+
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         apply_ramp_theme(ctx, cfg.theme_mode, cfg.accent);
 
@@ -177,6 +200,7 @@ impl RampApp {
             meter,
             dsp_handle,
             dsp_config,
+            config_tx,
             show_eq_window: false,
             mini_player_mode: false,
             mini_always_on_top,
@@ -202,7 +226,7 @@ impl RampApp {
             art_fade: 1.0,
             tex_slot_toggle: false,
             art_rx: None,
-            thumb_cache: ThumbCache::new(ctx.clone(), 240),
+            thumb_cache: ThumbCache::new(ctx.clone(), 420),
             lyrics: LyricsData::default(),
             lyrics_scroll_y: 0.0,
             lyrics_target_y: 0.0,
@@ -308,15 +332,7 @@ impl RampApp {
             mini_always_on_top: self.mini_always_on_top,
         };
 
-        if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-            let path = config_file_path();
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            let _ = fs::write(path, json);
-        }
+        let _ = self.config_tx.send((config_file_path(), cfg));
     }
 
     fn apply_dsp_change(&mut self, save: bool) {
@@ -508,6 +524,15 @@ impl RampApp {
                         .bg_blur
                         .map(|img| ctx.load_texture(bg_key, img, egui::TextureOptions::LINEAR));
                     self.art_color_curr = decoded.dominant_color;
+                    self.lyrics = decoded.lyrics;
+                    self.lyrics_scroll_y = 0.0;
+                    self.lyrics_target_y = 0.0;
+                    self.lyrics_manual_until = 0.0;
+                    self.lyric_anim_active = None;
+                    self.lyric_anim_prev = None;
+                    self.lyric_slide_t = 1.0;
+                    self.lyric_slide_dir = 1.0;
+                    self.lyric_focus_smooth = -1.0;
 
                     self.bg_fade = 0.0;
                     self.art_fade = 0.0;
@@ -1274,8 +1299,9 @@ impl RampApp {
 
                                 let mut matched = 0usize;
                                 let mut total_secs: u64 = 0;
-                                let mut mosaic_paths: Vec<PathBuf> = Vec::with_capacity(4);
-                                let mut seen_albums: HashSet<String> = HashSet::new();
+                                let mut mosaic_paths: [Option<&PathBuf>; 4] = [None; 4];
+                                let mut mosaic_albums: [&str; 4] = [""; 4];
+                                let mut mosaic_len = 0usize;
                                 let mut first_track_path: Option<PathBuf> = None;
 
                                 for (ei, &opt) in resolved_slice.iter().enumerate() {
@@ -1286,14 +1312,23 @@ impl RampApp {
                                             if first_track_path.is_none() {
                                                 first_track_path = Some(t.path.clone());
                                             }
-                                            if mosaic_paths.len() < 4 && ei < 24 {
-                                                let alb_key = if t.album_low.is_empty() {
-                                                    t.judul_low.clone()
+                                            if mosaic_len < 4 && ei < 24 {
+                                                let alb_key: &str = if t.album_low.is_empty() {
+                                                    t.judul_low.as_str()
                                                 } else {
-                                                    t.album_low.clone()
+                                                    t.album_low.as_str()
                                                 };
-                                                if seen_albums.insert(alb_key) {
-                                                    mosaic_paths.push(t.path.clone());
+                                                let mut dup = false;
+                                                for k in 0..mosaic_len {
+                                                    if mosaic_albums[k] == alb_key {
+                                                        dup = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if !dup {
+                                                    mosaic_albums[mosaic_len] = alb_key;
+                                                    mosaic_paths[mosaic_len] = Some(&t.path);
+                                                    mosaic_len += 1;
                                                 }
                                             }
                                         }
@@ -1301,6 +1336,12 @@ impl RampApp {
                                         total_secs += ent.durasi_secs;
                                     }
                                 }
+                                let mosaic_owned: [Option<PathBuf>; 4] = [
+                                    mosaic_paths[0].cloned(),
+                                    mosaic_paths[1].cloned(),
+                                    mosaic_paths[2].cloned(),
+                                    mosaic_paths[3].cloned(),
+                                ];
 
                                 let (rect, resp) = ui.allocate_exact_size(
                                     egui::vec2(card_w, card_h),
@@ -1339,7 +1380,7 @@ impl RampApp {
                                 );
 
                                 // Render 2x2 Mosaic Cover (jika >= 4 album berbeda) atau Single Cover
-                                if mosaic_paths.len() >= 4 {
+                                if mosaic_len >= 4 {
                                     let q_gap = 2.0_f32;
                                     let q_sz = (art_size - q_gap) * 0.5;
                                     let quads = [
@@ -1361,19 +1402,19 @@ impl RampApp {
                                         ),
                                     ];
                                     for (qi, qr) in quads.iter().enumerate() {
-                                        if let Some(tex) =
-                                            self.thumb_cache.get_or_request(&mosaic_paths[qi])
-                                        {
-                                            paint_cover_in_rect(ui, *qr, tex, 4.0);
-                                        } else {
-                                            paint_empty_cover_placeholder(
-                                                ui.painter(),
-                                                *qr,
-                                                false,
-                                                self.accent,
-                                                pal,
-                                                4.0,
-                                            );
+                                        if let Some(ref mp) = mosaic_owned[qi] {
+                                            if let Some(tex) = self.thumb_cache.get_or_request(mp) {
+                                                paint_cover_in_rect(ui, *qr, tex, 4.0);
+                                            } else {
+                                                paint_empty_cover_placeholder(
+                                                    ui.painter(),
+                                                    *qr,
+                                                    false,
+                                                    self.accent,
+                                                    pal,
+                                                    4.0,
+                                                );
+                                            }
                                         }
                                     }
                                     ui.painter().rect_stroke(
@@ -2393,7 +2434,7 @@ impl RampApp {
         };
 
         match File::open(&track.path) {
-            Ok(file) => match Decoder::new(BufReader::new(file)) {
+            Ok(file) => match Decoder::new(BufReader::with_capacity(256 * 1024, file)) {
                 Ok(source) => {
                     self.sink.clear();
                     self.meter.reset();
@@ -2409,10 +2450,8 @@ impl RampApp {
                         self.queue_pos = Some(pos);
                     }
 
-                    // Jangan hapus bg_blur lama langsung — biarkan tetap halus sampai cover baru selesai decode lalu cross-fade!
-                    self.art_rx = Some(spawn_now_playing_art(track.path.clone(), ctx.clone()));
-
-                    self.lyrics = load_lyrics_for_track(&track.path);
+                    // Cover art, ambient blur, warna dominan, & lirik dimuat penuh di background thread (0-stall UI)
+                    self.lyrics = LyricsData::default();
                     self.lyrics_scroll_y = 0.0;
                     self.lyrics_target_y = 0.0;
                     self.lyrics_manual_until = 0.0;
@@ -2421,6 +2460,7 @@ impl RampApp {
                     self.lyric_slide_t = 1.0;
                     self.lyric_slide_dir = 1.0;
                     self.lyric_focus_smooth = -1.0;
+                    self.art_rx = Some(spawn_now_playing_art(track.path.clone(), ctx.clone()));
 
                     self.recently_played.retain(|p| p != &track.path);
                     self.recently_played.insert(0, track.path.clone());
@@ -2903,7 +2943,13 @@ impl RampApp {
         }
 
         if is_playing {
-            let snap = self.meter.snapshot();
+            let need_spectrum = !self.mini_player_mode
+                && self.tab_aktif == NavTab::NowPlaying
+                && matches!(
+                    self.now_playing_mode,
+                    NowPlayingMode::Cover | NowPlayingMode::Vinyl
+                );
+            let snap = self.meter.snapshot(need_spectrum);
             let gain = if self.muted {
                 0.0
             } else {
