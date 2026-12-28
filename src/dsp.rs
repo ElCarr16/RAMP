@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 10;
 
-/// Frekuensi tengah ISO 10-band standar FiiO Music
+/// Frekuensi tengah ISO 10-band standar RAMP Audio Engine
 pub const EQ_FREQS: [f32; EQ_BANDS] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];

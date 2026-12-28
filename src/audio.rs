@@ -487,6 +487,8 @@ pub struct MeterSource {
 
     ch_cursor: usize,
     frame_count: usize,
+    fade_gain: f32,
+    fade_step: f32,
     sum_sq_l: f32,
     sum_sq_r: f32,
     peak_l: f32,
@@ -607,6 +609,7 @@ impl MeterSource {
         });
 
         let dsp = DspProcessor::new(dsp_handle, sample_rate as f32);
+        let fade_step = 1.0 / (sample_rate as f32 * 0.022).max(1.0);
         let mut me = Self {
             data_rx,
             recycle_tx,
@@ -625,6 +628,8 @@ impl MeterSource {
             total_duration,
             ch_cursor: 0,
             frame_count: 0,
+            fade_gain: 0.0,
+            fade_step,
             sum_sq_l: 0.0,
             sum_sq_r: 0.0,
             peak_l: 0.0,
@@ -735,13 +740,23 @@ impl Iterator for MeterSource {
         let ch_count = self.channels as usize;
         let ch_idx = if ch_count == 1 { 0 } else { self.ch_cursor };
 
-        let (norm, out_sample) = if self.dsp.is_passthrough() {
-            (raw_sample as f32 * (1.0 / 32768.0), raw_sample)
+        // Micro fade-in ~22 ms pada awal lagu & setelah seek untuk mencegah suara klik/pop di IEM
+        let mut norm = if self.dsp.is_passthrough() {
+            raw_sample as f32 * (1.0 / 32768.0)
         } else {
             let norm_in = raw_sample as f32 * (1.0 / 32768.0);
-            let processed = self.dsp.process_sample(norm_in, ch_idx);
-            let out = (processed * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-            (processed, out)
+            self.dsp.process_sample(norm_in, ch_idx)
+        };
+        if self.fade_gain < 1.0 {
+            norm *= self.fade_gain;
+            if ch_idx == 0 {
+                self.fade_gain = (self.fade_gain + self.fade_step).min(1.0);
+            }
+        }
+        let out_sample = if self.dsp.is_passthrough() && self.fade_gain >= 1.0 {
+            raw_sample
+        } else {
+            (norm * 32767.0).round().clamp(-32768.0, 32767.0) as i16
         };
 
         let abs_v = norm.abs();
@@ -811,6 +826,7 @@ impl Source for MeterSource {
         self.finished = false;
         self.ch_cursor = 0;
         self.frame_count = 0;
+        self.fade_gain = 0.0;
         self.sum_sq_l = 0.0;
         self.sum_sq_r = 0.0;
         self.peak_l = 0.0;
@@ -885,7 +901,9 @@ mod tests {
         let dsp = DspHandle::new(DspConfig::default());
         let metered = MeterSource::new(src, meter.clone(), dsp);
         let output: Vec<i16> = metered.collect();
-        assert_eq!(output, input);
+        assert_eq!(output.len(), input.len());
+        // Setelah micro fade-in (~22ms = ~1940 sampel stereo), output bit-exact dengan input
+        assert_eq!(&output[2500..], &input[2500..]);
         let snap = meter.snapshot(true);
         assert!(snap.left_rms > 0.0);
     }
@@ -902,19 +920,25 @@ mod tests {
         // Biarkan thread dekoder mengisi penuh 16 chunk
         thread::sleep(Duration::from_millis(25));
 
-        // Seek maju ke 1.0 detik (sampel ke-88,200)
+        // Seek maju ke 1.0 detik (sampel ke-88,200); lewati micro fade-in ~22 ms (2500 sampel)
         metered
             .try_seek(Duration::from_secs(1))
             .expect("try_seek forward should succeed");
-        let after_fwd = metered.next().expect("sample after forward seek");
-        assert_eq!(after_fwd, input[88_200]);
+        let mut after_fwd = 0;
+        for _ in 0..2501 {
+            after_fwd = metered.next().expect("sample after forward seek");
+        }
+        assert_eq!(after_fwd, input[88_200 + 2500]);
 
-        // Seek mundur ke 0.5 detik (sampel ke-44,100)
+        // Seek mundur ke 0.5 detik (sampel ke-44,100); lewati micro fade-in ~22 ms
         metered
             .try_seek(Duration::from_millis(500))
             .expect("try_seek backward should succeed");
-        let after_bwd = metered.next().expect("sample after backward seek");
-        assert_eq!(after_bwd, input[44_100]);
+        let mut after_bwd = 0;
+        for _ in 0..2501 {
+            after_bwd = metered.next().expect("sample after backward seek");
+        }
+        assert_eq!(after_bwd, input[44_100 + 2500]);
     }
 
     #[test]
@@ -952,22 +976,31 @@ mod tests {
         let dsp = DspHandle::new(DspConfig::default());
         let mut metered = MeterSource::new(src, meter, dsp);
 
-        // Detik 0..1 berisi sampel 1000
-        let s0 = metered.next().unwrap();
+        // Detik 0..1 berisi sampel 1000 (lewati micro fade-in ~22 ms)
+        let mut s0 = 0;
+        for _ in 0..2501 {
+            s0 = metered.next().unwrap();
+        }
         assert_eq!(s0, 1000);
 
         // Seek ke detik 1.2 -> harus langsung melompat ke sampel 12000!
         metered
             .try_seek(Duration::from_millis(1200))
             .expect("seek to 1.2s");
-        let s1 = metered.next().unwrap();
+        let mut s1 = 0;
+        for _ in 0..2501 {
+            s1 = metered.next().unwrap();
+        }
         assert_eq!(s1, 12000);
 
         // Seek mundur ke detik 0.2 -> kembali ke 1000!
         metered
             .try_seek(Duration::from_millis(200))
             .expect("seek back to 0.2s");
-        let s2 = metered.next().unwrap();
+        let mut s2 = 0;
+        for _ in 0..2501 {
+            s2 = metered.next().unwrap();
+        }
         assert_eq!(s2, 1000);
 
         drop(metered);

@@ -10,6 +10,7 @@ mod media_controls;
 mod models;
 mod playlist;
 mod theme;
+mod tray;
 mod widgets;
 
 use app::RampApp;

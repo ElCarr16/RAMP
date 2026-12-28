@@ -1331,6 +1331,7 @@ pub enum SidebarIcon {
     Artist,
     Album,
     Genre,
+    Stats,
     Settings,
 }
 
@@ -1477,6 +1478,15 @@ pub fn ramp_sidebar_item(
                 [egui::pos2(ic.x + 2.0, ic.y - 5.0), egui::pos2(ic.x + 2.0, ic.y + 5.0)],
                 st,
             );
+        }
+        SidebarIcon::Stats => {
+            for (dx, h) in [(-4.0_f32, 4.0_f32), (0.0_f32, 8.5_f32), (4.0_f32, 6.0_f32)] {
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(ic.x + dx - 1.3, ic.y + 5.0 - h),
+                    egui::pos2(ic.x + dx + 1.3, ic.y + 5.0),
+                );
+                p.rect_filled(r, egui::Rounding::same(1.0), fg);
+            }
         }
         SidebarIcon::Settings => {
             p.circle_stroke(ic, 4.5, st);
@@ -1984,7 +1994,7 @@ pub fn ramp_vinyl_deck(
     resp
 }
 
-/// Tombol Toggle Equalizer & DSP 10-Band (FiiO-style)
+/// Tombol Toggle Equalizer & DSP 10-Band RAMP
 pub fn ramp_eq_button(
     ui: &mut egui::Ui,
     open: bool,
@@ -2050,9 +2060,9 @@ pub fn ramp_eq_button(
     }
 
     resp.on_hover_text(if eq_enabled {
-        "FiiO DSP & Equalizer 10-Band • AKTIF (E)"
+        "RAMP DSP & Equalizer 10-Band • AKTIF (E)"
     } else {
-        "FiiO DSP & Equalizer 10-Band (E)"
+        "RAMP DSP & Equalizer 10-Band (E)"
     })
 }
 
@@ -2118,7 +2128,7 @@ pub fn ramp_mini_player_button(
     })
 }
 
-/// Kanvas Kurva Respons Frekuensi EQ 10-Band real-time ala FiiO Music
+/// Kanvas Kurva Respons Frekuensi EQ 10-Band real-time RAMP DSP
 pub fn ramp_eq_curve_display(
     ui: &mut egui::Ui,
     dsp: &DspConfig,
@@ -2451,4 +2461,50 @@ pub fn ramp_sleep_timer_button(
         None => "Sleep Timer (15/30/45/60m atau Akhir Lagu)".to_string(),
     };
     resp.on_hover_text(tip)
+}
+
+/// Tombol A-B Loop Repeat (klik 1: Set A, klik 2: Set B, klik 3: Hapus)
+pub fn ramp_ab_loop_button(
+    ui: &mut egui::Ui,
+    a: Option<f32>,
+    b: Option<f32>,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let active = a.is_some();
+    let looping = a.is_some() && b.is_some();
+    let (bg, border, col) = if looping {
+        (
+            pal.hires_gold_bg,
+            pal.hires_gold.linear_multiply(0.6),
+            pal.hires_gold,
+        )
+    } else if active {
+        (
+            accent.soft_bg(pal.mode),
+            accent.border_tint(pal.mode),
+            accent.text_accent(pal.mode),
+        )
+    } else {
+        (pal.glass_card, pal.glass_border, pal.text_secondary)
+    };
+
+    let lbl = match (a, b) {
+        (Some(_), Some(_)) => "A-B",
+        (Some(_), None) => "A-?",
+        _ => "A-B",
+    };
+
+    ui.add(
+        egui::Button::new(egui::RichText::new(lbl).strong().size(10.0).color(col))
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0_f32, border))
+            .rounding(egui::Rounding::same(8.0))
+            .min_size(egui::vec2(32.0, 26.0)),
+    )
+    .on_hover_text(match (a, b) {
+        (None, _) => "A-B Loop: Klik untuk tandai titik A",
+        (Some(_), None) => "A-B Loop: Klik lagi untuk tandai titik B",
+        (Some(_), Some(_)) => "A-B Loop AKTIF: Klik untuk matikan",
+    })
 }

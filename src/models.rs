@@ -2,7 +2,7 @@ use crate::dsp::DspConfig;
 use crate::playlist::UserPlaylist;
 use crate::theme::{AccentTheme, ThemeMode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -70,6 +70,7 @@ pub enum NavTab {
     Artis,
     Album,
     Genre,
+    Statistik,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
@@ -269,6 +270,9 @@ pub struct Config {
     pub user_playlists: Vec<UserPlaylist>,
     pub playlist_sort_by: PlaylistSortBy,
     pub playlist_sort_asc: bool,
+    pub playback_speed: f32,
+    pub play_counts: HashMap<PathBuf, u32>,
+    pub total_listening_secs: u64,
     pub dsp: DspConfig,
     pub mini_always_on_top: bool,
 }
@@ -291,6 +295,9 @@ impl Default for Config {
             user_playlists: Vec::new(),
             playlist_sort_by: PlaylistSortBy::Custom,
             playlist_sort_asc: true,
+            playback_speed: 1.0,
+            play_counts: HashMap::new(),
+            total_listening_secs: 0,
             dsp: DspConfig::default(),
             mini_always_on_top: true,
         }

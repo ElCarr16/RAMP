@@ -1,6 +1,6 @@
 # RAMP — Rust Audiophile Music Player
 
-> A native, high-performance Hi-Res desktop music player built with **Rust**, **egui/eframe**, and **rodio** — combining a **FiiO Music**-inspired audiophile interface, **Glassmorphism** design, real-time **10-Band Biquad DSP Equalizer**, **Poweramp**-style zoomable library views, **Spotify**-style synced lyrics, and a **Samsung One UI** animated wavy seek bar.
+> A native, high-performance Hi-Res desktop music player built with **Rust**, **egui/eframe**, and **rodio** — featuring an audiophile **Glassmorphism** interface, real-time **10-Band Biquad DSP Equalizer**, **Poweramp**-style zoomable library views, **Spotify**-style synced lyrics, and a **Samsung One UI** animated wavy seek bar.
 
 ![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange?logo=rust)
 ![UI](https://img.shields.io/badge/UI-egui%20%2F%20eframe%200.29-00b8f5)
@@ -23,7 +23,7 @@
   - **Dual Analog VU Meter**: Vintage-warm illuminated L/R dials with responsive needle physics and live digital `CH-L` / `CH-R` dB readouts.
   - **16-Band Spectrum Analyzer**: Lock-free Goertzel spectral evaluation (`55 Hz – 14.5 kHz`) rendered as glowing rounded capsule bars with peak-hold indicators.
 
-### FiiO-Style 10-Band DSP & Equalizer
+### RAMP 10-Band DSP & Equalizer
 - **ISO 10-Band Graphic Equalizer**: Real-time stereo **RBJ Peaking Biquad IIR** filters across `31 Hz`, `62 Hz`, `125 Hz`, `250 Hz`, `500 Hz`, `1 kHz`, `2 kHz`, `4 kHz`, `8 kHz`, and `16 kHz` (`-12.0 dB` to `+12.0 dB` per band).
 - **Live Analytical Frequency Response Curve**: Computes and renders the exact mathematical magnitude response across `20 Hz – 20 kHz` in real time.
 - **9 Built-In Audiophile Presets + Custom**: *Flat*, *Hi-Res Bass*, *Vocal*, *Acoustic*, *Jazz*, *Classical*, *Pop*, *Rock*, *Electronic*, plus auto-switched *Custom* mode.
@@ -82,7 +82,7 @@
 | `Shift + Right` / `Ctrl + Right` | Next track |
 | `Up` / `Down` | Volume up / down (`±2` steps) |
 | `M` | Mute / Unmute |
-| `E` | Open/Close **FiiO 10-Band EQ** (toggles EQ ON/OFF in Mini Player) |
+| `E` | Open/Close **RAMP 10-Band EQ** (toggles EQ ON/OFF in Mini Player) |
 | `Ctrl + M` | Toggle **Compact Mini Player Mode** |
 | `Q` | Toggle **Play Queue** drawer |
 | `F` | Toggle **Favorite** on current track |
@@ -155,7 +155,7 @@ cargo test
    ```powershell
    & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "installer\RAMP.iss"
    ```
-   The Windows Setup Wizard will be generated at `installer/output/RAMP-Setup-0.1.2.exe` (includes Start Menu & optional Desktop shortcuts, custom RAMP icon, and clean Windows uninstaller).
+   The Windows Setup Wizard will be generated at `installer/output/RAMP-Setup-0.1.3.exe` (includes Start Menu & optional Desktop shortcuts, custom RAMP icon, and clean Windows uninstaller).
 
 ---
 

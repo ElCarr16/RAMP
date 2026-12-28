@@ -13,6 +13,7 @@ pub struct TrackViewAction {
     pub toggle_fav: Option<PathBuf>,
     pub add_to_playlist: Option<usize>,
     pub open_in_explorer: Option<PathBuf>,
+    pub edit_tags: Option<usize>,
 }
 
 /// Menu klik kanan standar desktop untuk baris/kartu lagu (Putar, Play Next, Antrean, Playlist, Favorit, Explorer)
@@ -52,6 +53,10 @@ pub fn attach_track_context_menu(
             ui.close_menu();
         }
         ui.separator();
+        if ui.button("🏷  Edit Tag & Cover...").clicked() {
+            action.edit_tags = Some(track_idx);
+            ui.close_menu();
+        }
         if ui.button("📂  Buka Lokasi File di Explorer").clicked() {
             action.open_in_explorer = Some(track_path.to_path_buf());
             ui.close_menu();
@@ -84,6 +89,7 @@ pub fn render_poweramp_tracks(
         toggle_fav: None,
         add_to_playlist: None,
         open_in_explorer: None,
+        edit_tags: None,
     };
     let acc_fill = accent.fill_accent(pal.mode);
     let acc_txt = accent.text_accent(pal.mode);

@@ -586,4 +586,76 @@ impl ThumbCache {
         }
         None
     }
+
+    pub fn invalidate(&mut self, path: &Path) {
+        self.loaded.remove(path);
+        self.pending.remove(path);
+        self.order.retain(|p| p != path);
+    }
+}
+
+/// Menyimpan perubahan tag metadata & gambar Cover Art langsung ke file audio via `lofty`
+#[allow(clippy::too_many_arguments)]
+pub fn save_track_tags(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    album: &str,
+    genre: &str,
+    year: Option<u32>,
+    track_number: Option<u32>,
+    new_cover_path: Option<&Path>,
+) -> Result<Track, String> {
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::Tag;
+
+    let mut tagged_file = Probe::open(path)
+        .map_err(|e| format!("Gagal membuka file: {e}"))?
+        .read()
+        .map_err(|e| format!("Gagal membaca tag: {e}"))?;
+
+    let tag_type = tagged_file.primary_tag_type();
+    if tagged_file.primary_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(tag_type));
+    }
+
+    if let Some(tag) = tagged_file.primary_tag_mut() {
+        tag.set_title(title.trim().to_string());
+        tag.set_artist(artist.trim().to_string());
+        tag.set_album(album.trim().to_string());
+        if !genre.trim().is_empty() {
+            tag.set_genre(genre.trim().to_string());
+        }
+        if let Some(y) = year {
+            tag.set_year(y);
+        }
+        if let Some(tn) = track_number {
+            tag.set_track(tn);
+        }
+        if let Some(cover_p) = new_cover_path {
+            let bytes =
+                fs::read(cover_p).map_err(|e| format!("Gagal membaca gambar cover: {e}"))?;
+            let ext = cover_p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let mime = match ext.as_str() {
+                "png" => MimeType::Png,
+                "webp" => MimeType::Unknown("image/webp".to_string()),
+                "bmp" => MimeType::Bmp,
+                _ => MimeType::Jpeg,
+            };
+            let pic = Picture::new_unchecked(PictureType::CoverFront, Some(mime), None, bytes);
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(pic);
+        }
+    }
+
+    tagged_file
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| format!("Gagal menyimpan tag ke file: {e}"))?;
+
+    Ok(baca_metadata(path))
 }
