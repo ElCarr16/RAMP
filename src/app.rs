@@ -3,6 +3,7 @@ use crate::dsp::{
     CustomEqProfile, DspConfig, DspHandle, EQ_BANDS, EQ_LABELS, EQ_MAX_DB, EQ_MIN_DB, EqPreset,
     ReplayGainMode,
 };
+use crate::i18n::{AppLanguage, tr};
 use crate::library::{
     DecodedArt, ScanEvent, ThumbCache, is_supported_audio_file, load_library_cache,
     save_library_cache_async, save_track_tags, spawn_library_scan, spawn_now_playing_art,
@@ -43,6 +44,14 @@ use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 44.0;
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/ramp_icon.png");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoverGesture {
+    None,
+    TogglePlay,
+    Next,
+    Prev,
+}
 
 struct TagEditorState {
     track_idx: usize,
@@ -174,6 +183,7 @@ pub struct RampApp {
     enable_bg_blur: bool,
     enable_seek_wave: bool,
     micro_fade_in: bool,
+    language: AppLanguage,
     settings_cat: u8,
     last_listen_save_secs: u64,
 
@@ -196,6 +206,7 @@ pub struct RampApp {
     cached_rows: Vec<DisplayRow>,
     cached_groups: Vec<GroupCard>,
     cached_visible_tracks: Vec<usize>,
+    cached_visible_total_secs: u64,
     scroll_to_row: Option<usize>,
     hires_total: usize,
     sq_total: usize,
@@ -213,6 +224,9 @@ pub struct RampApp {
     vinyl_angle: f32,
     vinyl_arm_pos: f32,
     vinyl_swap_anim: f32,
+    np_swipe_dx: f32,
+    np_slide_t: f32,
+    np_slide_dir: f32,
     seek_wave_amp: f32,
     last_frame_time: f64,
 
@@ -377,6 +391,7 @@ impl RampApp {
             enable_bg_blur: cfg.enable_bg_blur,
             enable_seek_wave: cfg.enable_seek_wave,
             micro_fade_in: cfg.micro_fade_in,
+            language: cfg.language,
             settings_cat: 0,
             last_listen_save_secs: cfg.total_listening_secs,
             tab_aktif: NavTab::SemuaLagu,
@@ -395,6 +410,7 @@ impl RampApp {
             cached_rows: Vec::new(),
             cached_groups: Vec::new(),
             cached_visible_tracks: Vec::new(),
+            cached_visible_total_secs: 0,
             scroll_to_row: None,
             hires_total: 0,
             sq_total: 0,
@@ -410,6 +426,9 @@ impl RampApp {
             vinyl_angle: 0.0,
             vinyl_arm_pos: 0.0,
             vinyl_swap_anim: 1.0,
+            np_swipe_dx: 0.0,
+            np_slide_t: 1.0,
+            np_slide_dir: 1.0,
             seek_wave_amp: 0.0,
             last_frame_time: 0.0,
             status: "Siap — Pilih lagu atau Drag & Drop folder/file audio".to_string(),
@@ -460,6 +479,7 @@ impl RampApp {
             enable_bg_blur: self.enable_bg_blur,
             enable_seek_wave: self.enable_seek_wave,
             micro_fade_in: self.micro_fade_in,
+            language: self.language,
         };
 
         let _ = self.config_tx.send((config_file_path(), cfg));
@@ -2678,6 +2698,7 @@ impl RampApp {
                 self.accent,
                 pal,
                 now,
+                self.language,
             );
             if let Some(path) = act.toggle_fav {
                 self.toggle_favorite_path(path);
@@ -3459,6 +3480,8 @@ impl RampApp {
                 self.ab_loop_a = None;
                 self.ab_loop_b = None;
                 self.vinyl_swap_anim = 0.0;
+                self.np_swipe_dx = 0.0;
+                self.np_slide_t = 0.0;
                 if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
                     self.queue_pos = Some(pos);
                 }
@@ -3756,6 +3779,11 @@ impl RampApp {
         }
 
         self.cached_visible_tracks = candidate_indices.clone();
+        self.cached_visible_total_secs = candidate_indices
+            .iter()
+            .filter_map(|&i| self.playlist.get(i))
+            .map(|t| t.durasi.as_secs())
+            .sum();
 
         let show_artist_headers = self.tab_aktif != NavTab::Riwayat
             && matches!(self.sort_by, SortBy::Artis | SortBy::ArtisAlbum)
@@ -3894,6 +3922,15 @@ impl RampApp {
         // Morph halus gelombang progress bar One UI & posisi tonearm vinyl
         if self.vinyl_swap_anim < 1.0 {
             self.vinyl_swap_anim = (self.vinyl_swap_anim + dt / 0.65).min(1.0);
+        }
+        if self.np_slide_t < 1.0 {
+            self.np_slide_t = (self.np_slide_t + dt / 0.28).min(1.0);
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) && self.np_swipe_dx.abs() > 0.01 {
+            self.np_swipe_dx *= (1.0 - (12.0 * dt).min(1.0)).max(0.0);
+            if self.np_swipe_dx.abs() < 0.5 {
+                self.np_swipe_dx = 0.0;
+            }
         }
         let target_wave = if is_playing && self.enable_seek_wave { 1.0 } else { 0.0 };
         self.seek_wave_amp += (target_wave - self.seek_wave_amp) * (8.5 * dt).min(1.0);
@@ -4264,6 +4301,8 @@ impl RampApp {
 
         // Aksi tunda agar tidak bentrok dengan borrow UI
         let mut do_toggle_play = false;
+        let mut do_skip_next = false;
+        let mut do_skip_prev = false;
         let mut do_toggle_fav = false;
         let mut do_open_add_playlist = false;
         let mut do_toggle_eq = false;
@@ -4324,7 +4363,7 @@ impl RampApp {
                                     let art_top = ((stage_h - art_side) * 0.46).max(0.0);
                                     ui.add_space(art_top);
 
-                                    if self.render_np_hero_art(
+                                    match self.render_np_hero_art(
                                         ui,
                                         art_side,
                                         is_playing,
@@ -4332,7 +4371,10 @@ impl RampApp {
                                         audio_energy,
                                         pal,
                                     ) {
-                                        do_toggle_play = true;
+                                        CoverGesture::TogglePlay => do_toggle_play = true,
+                                        CoverGesture::Next => do_skip_next = true,
+                                        CoverGesture::Prev => do_skip_prev = true,
+                                        CoverGesture::None => {}
                                     }
                                 },
                             );
@@ -4490,7 +4532,7 @@ impl RampApp {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space(top_pad);
 
-                        if self.render_np_hero_art(
+                        match self.render_np_hero_art(
                             ui,
                             art_side,
                             is_playing,
@@ -4498,7 +4540,10 @@ impl RampApp {
                             audio_energy,
                             pal,
                         ) {
-                            do_toggle_play = true;
+                            CoverGesture::TogglePlay => do_toggle_play = true,
+                            CoverGesture::Next => do_skip_next = true,
+                            CoverGesture::Prev => do_skip_prev = true,
+                            CoverGesture::None => {}
                         }
 
                         ui.add_space(SPACE_LG);
@@ -4606,12 +4651,30 @@ impl RampApp {
                                         self.vinyl_angle,
                                         self.vinyl_arm_pos,
                                         self.vinyl_swap_anim,
+                                        self.np_swipe_dx,
                                         self.accent,
                                         pal,
                                     );
-                                    if resp
-                                        .on_hover_text("Klik piringan untuk Putar / Jeda (Space)")
+                                    if resp.dragged() {
+                                        self.np_swipe_dx =
+                                            (self.np_swipe_dx + resp.drag_delta().x).clamp(-110.0, 110.0);
+                                    }
+                                    if resp.drag_stopped() {
+                                        if self.np_swipe_dx <= -54.0 {
+                                            do_skip_next = true;
+                                        } else if self.np_swipe_dx >= 54.0 {
+                                            do_skip_prev = true;
+                                        }
+                                        self.np_swipe_dx = 0.0;
+                                    } else if resp
+                                        .clone()
+                                        .on_hover_text(tr(
+                                            self.language,
+                                            "Klik: Putar/Jeda • Geser kiri/kanan: Ganti lagu",
+                                            "Click: Play/Pause • Swipe left/right: Skip track",
+                                        ))
                                         .clicked()
+                                        && resp.drag_delta().length() < 2.0
                                     {
                                         do_toggle_play = true;
                                     }
@@ -4755,12 +4818,30 @@ impl RampApp {
                             self.vinyl_angle,
                             self.vinyl_arm_pos,
                             self.vinyl_swap_anim,
+                            self.np_swipe_dx,
                             self.accent,
                             pal,
                         );
-                        if resp
-                            .on_hover_text("Klik piringan untuk Putar / Jeda (Space)")
+                        if resp.dragged() {
+                            self.np_swipe_dx =
+                                (self.np_swipe_dx + resp.drag_delta().x).clamp(-110.0, 110.0);
+                        }
+                        if resp.drag_stopped() {
+                            if self.np_swipe_dx <= -54.0 {
+                                do_skip_next = true;
+                            } else if self.np_swipe_dx >= 54.0 {
+                                do_skip_prev = true;
+                            }
+                            self.np_swipe_dx = 0.0;
+                        } else if resp
+                            .clone()
+                            .on_hover_text(tr(
+                                self.language,
+                                "Klik: Putar/Jeda • Geser kiri/kanan: Ganti lagu",
+                                "Click: Play/Pause • Swipe left/right: Skip track",
+                            ))
                             .clicked()
+                            && resp.drag_delta().length() < 2.0
                         {
                             do_toggle_play = true;
                         }
@@ -5532,6 +5613,16 @@ impl RampApp {
         if do_toggle_play {
             self.toggle_play_pause(ctx);
         }
+        if do_skip_next {
+            self.np_slide_dir = 1.0;
+            if let Some(next_idx) = self.hitung_lagu_berikutnya(true) {
+                self.putar_lagu_internal(ctx, next_idx, true);
+            }
+        }
+        if do_skip_prev {
+            self.np_slide_dir = -1.0;
+            self.putar_sebelumnya(ctx);
+        }
         if do_toggle_fav {
             self.toggle_favorite_path(track.path);
         }
@@ -5578,24 +5669,42 @@ impl RampApp {
         }
     }
 
-    /// Hero Album Art dengan aura glow dominan reaktif audio, cross-fade halus, & klik Putar/Jeda
+    /// Hero Album Art dengan aura glow dominan reaktif audio, cross-fade halus, & gestur swipe Poweramp
     fn render_np_hero_art(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         art_side: f32,
         is_playing: bool,
         ambient_col: egui::Color32,
         audio_energy: f32,
         pal: &ThemePalette,
-    ) -> bool {
+    ) -> CoverGesture {
         let (art_rect, resp) =
-            ui.allocate_exact_size(egui::vec2(art_side, art_side), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(art_side, art_side), egui::Sense::click_and_drag());
+
+        let mut gesture = CoverGesture::None;
+        if resp.dragged() {
+            self.np_swipe_dx = (self.np_swipe_dx + resp.drag_delta().x).clamp(-110.0, 110.0);
+        }
+        if resp.drag_stopped() {
+            if self.np_swipe_dx <= -54.0 {
+                gesture = CoverGesture::Next;
+            } else if self.np_swipe_dx >= 54.0 {
+                gesture = CoverGesture::Prev;
+            }
+            self.np_swipe_dx = 0.0;
+        } else if resp.clicked() && resp.drag_delta().length() < 2.0 {
+            gesture = CoverGesture::TogglePlay;
+        }
+
+        let slide_off = (1.0 - ease_out_cubic(self.np_slide_t)) * 32.0 * self.np_slide_dir;
+        let shifted_rect = art_rect.translate(egui::vec2(self.np_swipe_dx * 0.65 + slide_off, 0.0));
         let p = ui.painter();
 
         // Aura glow dominan cover yang bernapas lembut mengikuti energi audio
         paint_ambient_halo(
             p,
-            art_rect.center(),
+            shifted_rect.center(),
             art_side * (0.86 + audio_energy * 0.14),
             ambient_col,
             0.85 + audio_energy * 0.65,
@@ -5604,12 +5713,12 @@ impl RampApp {
 
         // Bayangan melayang dua lapis (hitam dalam + bias warna dominan)
         p.rect_filled(
-            art_rect.translate(egui::vec2(0.0, 14.0)).expand(4.0),
+            shifted_rect.translate(egui::vec2(0.0, 14.0)).expand(4.0),
             egui::Rounding::same(20.0),
             pal.shadow_color,
         );
         p.rect_filled(
-            art_rect.translate(egui::vec2(0.0, 8.0)).expand(1.5),
+            shifted_rect.translate(egui::vec2(0.0, 8.0)).expand(1.5),
             egui::Rounding::same(18.0),
             egui::Color32::from_rgba_unmultiplied(
                 ambient_col.r(),
@@ -5619,10 +5728,10 @@ impl RampApp {
             ),
         );
 
-        let draw_rect = if resp.hovered() {
-            art_rect.expand(2.0)
+        let draw_rect = if resp.hovered() && !resp.dragged() {
+            shifted_rect.expand(2.0)
         } else {
-            art_rect
+            shifted_rect
         };
 
         if self.album_art.is_some() || self.album_art_prev.is_some() {
@@ -5700,8 +5809,38 @@ impl RampApp {
             }
         }
 
-        resp.on_hover_text("Klik untuk Putar / Jeda (Space)")
-            .clicked()
+        if self.np_swipe_dx.abs() > 24.0 {
+            let p2 = ui.painter();
+            let icon = if self.np_swipe_dx < 0.0 { "⏭" } else { "⏮" };
+            let hc = egui::pos2(
+                if self.np_swipe_dx < 0.0 {
+                    art_rect.right() - 26.0
+                } else {
+                    art_rect.left() + 26.0
+                },
+                art_rect.center().y,
+            );
+            p2.circle_filled(hc, 22.0, pal.glass_modal);
+            p2.circle_stroke(
+                hc,
+                22.0,
+                egui::Stroke::new(1.4_f32, self.accent.fill_accent(pal.mode)),
+            );
+            p2.text(
+                hc,
+                egui::Align2::CENTER_CENTER,
+                icon,
+                egui::FontId::proportional(18.0),
+                self.accent.text_accent(pal.mode),
+            );
+        }
+
+        let _ = resp.on_hover_text(tr(
+            self.language,
+            "Klik: Putar / Jeda • Geser kiri/kanan: Ganti lagu",
+            "Click: Play / Pause • Swipe left/right: Skip track",
+        ));
+        gesture
     }
 
     /// Bar tombol aksi cepat bergaya Glass Pill pada Now Playing
@@ -8740,17 +8879,22 @@ impl RampApp {
         let acc = self.accent.fill_accent(pal.mode);
         let acc_txt = self.accent.text_accent(pal.mode);
 
+        let lang = self.language;
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Pengaturan RAMP")
+                egui::RichText::new(tr(lang, "Pengaturan RAMP", "RAMP Settings"))
                     .strong()
                     .size(20.0)
                     .color(pal.text_primary),
             );
             ui.label(
-                egui::RichText::new("• Konfigurasi Lengkap ala Poweramp")
-                    .size(12.0)
-                    .color(pal.text_muted),
+                egui::RichText::new(tr(
+                    lang,
+                    "• Konfigurasi Lengkap ala Poweramp",
+                    "• Complete Poweramp-Style Configuration",
+                ))
+                .size(12.0)
+                .color(pal.text_muted),
             );
         });
         ui.add_space(SPACE_MD);
@@ -8777,11 +8921,11 @@ impl RampApp {
                                 ui.set_width(left_w - 20.0);
                                 ui.set_min_height((avail.y - 24.0).max(200.0));
                                 let cats = [
-                                    (0u8, "🔊  Audio & Output"),
-                                    (1u8, "🎨  Tampilan & Tema"),
-                                    (2u8, "📁  Pustaka & Scan"),
-                                    (3u8, "🎵  Lirik & Metadata"),
-                                    (4u8, "⌨  Pintasan & Info"),
+                                    (0u8, tr(lang, "🔊  Audio & Output", "🔊  Audio & Output")),
+                                    (1u8, tr(lang, "🎨  Tampilan & Tema", "🎨  Look & Feel")),
+                                    (2u8, tr(lang, "📁  Pustaka & Scan", "📁  Library & Scan")),
+                                    (3u8, tr(lang, "🎵  Lirik & Metadata", "🎵  Lyrics & Metadata")),
+                                    (4u8, tr(lang, "⌨  Pintasan & Info", "⌨  Shortcuts & About")),
                                 ];
                                 for (id, label) in cats {
                                     let active = self.settings_cat == id;
@@ -9120,10 +9264,14 @@ impl RampApp {
                                                 ui.set_width(inner_w);
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        egui::RichText::new("TEMA & WARNA AKSEN")
-                                                            .strong()
-                                                            .size(11.0)
-                                                            .color(pal.text_muted),
+                                                        egui::RichText::new(tr(
+                                                            lang,
+                                                            "BAHASA, TEMA & WARNA AKSEN",
+                                                            "LANGUAGE, THEME & ACCENT",
+                                                        ))
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
                                                     );
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -9131,9 +9279,13 @@ impl RampApp {
                                                             if ui
                                                                 .add(
                                                                     egui::Button::new(
-                                                                        egui::RichText::new("Reset Tampilan Default")
-                                                                            .size(11.0)
-                                                                            .color(pal.text_primary),
+                                                                        egui::RichText::new(tr(
+                                                                            lang,
+                                                                            "Reset Tampilan Default",
+                                                                            "Reset Look to Default",
+                                                                        ))
+                                                                        .size(11.0)
+                                                                        .color(pal.text_primary),
                                                                     )
                                                                     .fill(pal.glass_pill)
                                                                     .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
@@ -9150,7 +9302,12 @@ impl RampApp {
                                                                 self.set_list_view_mode(ListViewMode::DetailList, now_time);
                                                                 self.simpan_config();
                                                                 self.show_notice(
-                                                                    "Tampilan dikembalikan ke default.".to_string(),
+                                                                    tr(
+                                                                        self.language,
+                                                                        "Tampilan dikembalikan ke default.",
+                                                                        "Appearance reset to default.",
+                                                                    )
+                                                                    .to_string(),
                                                                     now_time,
                                                                 );
                                                             }
@@ -9160,13 +9317,57 @@ impl RampApp {
                                                 ui.add_space(8.0);
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(
-                                                        egui::RichText::new("Mode Tema:")
+                                                        egui::RichText::new(tr(lang, "Bahasa:", "Language:"))
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for l in AppLanguage::ALL {
+                                                        let active = self.language == l;
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(l.native_name())
+                                                                        .strong()
+                                                                        .size(11.5)
+                                                                        .color(if active {
+                                                                            pal.text_on_accent
+                                                                        } else {
+                                                                            pal.text_primary
+                                                                        }),
+                                                                )
+                                                                .fill(if active { acc } else { pal.glass_pill })
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0_f32,
+                                                                    if active { acc } else { pal.glass_border },
+                                                                ))
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.language = l;
+                                                            self.simpan_config();
+                                                            self.show_notice(
+                                                                tr(
+                                                                    l,
+                                                                    "Bahasa diubah ke Bahasa Indonesia.",
+                                                                    "Language switched to English.",
+                                                                )
+                                                                .to_string(),
+                                                                now_time,
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(tr(lang, "Mode Tema:", "Theme Mode:"))
                                                             .size(12.0)
                                                             .color(pal.text_secondary),
                                                     );
                                                     for (tm, lbl) in [
-                                                        (ThemeMode::Dark, "🌙 Gelap (Dark)"),
-                                                        (ThemeMode::Light, "☀ Terang (Light)"),
+                                                        (ThemeMode::Dark, tr(lang, "🌙 Gelap (Dark)", "🌙 Dark")),
+                                                        (ThemeMode::Light, tr(lang, "☀ Terang (Light)", "☀ Light")),
                                                     ] {
                                                         if ui
                                                             .selectable_label(self.theme_mode == tm, lbl)
@@ -9928,7 +10129,14 @@ impl RampApp {
                         open_in_explorer: None,
                         edit_tags: None,
                     };
-                    attach_track_context_menu(&resp, ti, &t.path, is_fav, &mut ctx_act);
+                    attach_track_context_menu(
+                        &resp,
+                        ti,
+                        &t.path,
+                        is_fav,
+                        self.language,
+                        &mut ctx_act,
+                    );
                     if let Some(v) = ctx_act.play_track { click_play = Some(v); }
                     if let Some(v) = ctx_act.play_next { play_next_ti = Some(v); }
                     if let Some(v) = ctx_act.add_to_queue { add_queue_ti = Some(v); }
@@ -10367,6 +10575,8 @@ impl eframe::App for RampApp {
             || (self.view_zoom_visual - self.list_view_mode.index() as f32).abs() > 0.005
             || self.zoom_toast_alpha > 0.01
             || self.vinyl_swap_anim < 0.999
+            || self.np_slide_t < 1.0
+            || self.np_swipe_dx.abs() > 0.5
             || (!is_playing && (self.seek_wave_amp > 0.01 || self.vinyl_arm_pos > 0.01))
             || (is_playing && self.vinyl_arm_pos < 0.99);
 
@@ -10774,7 +10984,7 @@ impl eframe::App for RampApp {
                                             )
                                             .truncate(),
                                         );
-                                        ui.horizontal(|ui| {
+                                        let spec_resp = ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             ramp_quality_badge(ui, track.quality, &pal, true);
                                             ui.add(
@@ -10786,7 +10996,115 @@ impl eframe::App for RampApp {
                                                 )
                                                 .truncate(),
                                             );
-                                        });
+                                        }).response.interact(egui::Sense::click());
+                                        if spec_resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let sig_pop_id =
+                                            ui.make_persistent_id("ramp_audio_signal_path_popup");
+                                        if spec_resp
+                                            .clone()
+                                            .on_hover_text(tr(
+                                                self.language,
+                                                "Klik untuk melihat Audio Signal Path (Poweramp Audio Info)",
+                                                "Click to view Audio Signal Path (Poweramp Audio Info)",
+                                            ))
+                                            .clicked()
+                                        {
+                                            ui.memory_mut(|m| m.toggle_popup(sig_pop_id));
+                                        }
+                                        egui::popup_above_or_below_widget(
+                                            ui,
+                                            sig_pop_id,
+                                            &spec_resp,
+                                            egui::AboveOrBelow::Above,
+                                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                                            |ui| {
+                                                ui.set_min_width(252.0);
+                                                let lang = self.language;
+                                                ui.label(
+                                                    egui::RichText::new(tr(
+                                                        lang,
+                                                        "AUDIO SIGNAL PATH",
+                                                        "AUDIO SIGNAL PATH",
+                                                    ))
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(acc_txt),
+                                                );
+                                                ui.separator();
+                                                let ch_lbl = if track.channels == Some(1) {
+                                                    "Mono"
+                                                } else {
+                                                    "Stereo"
+                                                };
+                                                let mb = track.file_size as f64 / (1024.0 * 1024.0);
+                                                let eq_state = if self.dsp_config.enabled {
+                                                    format!("ON • {}", self.dsp_config.preset.label())
+                                                } else {
+                                                    "BYPASS".to_string()
+                                                };
+                                                let out_lbl = self
+                                                    .audio_output_device
+                                                    .as_deref()
+                                                    .unwrap_or(tr(
+                                                        lang,
+                                                        "Default Sistem",
+                                                        "System Default",
+                                                    ));
+                                                for (k, v) in [
+                                                    (
+                                                        "SOURCE",
+                                                        format!(
+                                                            "{} • {} • {} • {:.1} MB",
+                                                            track.format_audio,
+                                                            track.tech_spec_short,
+                                                            ch_lbl,
+                                                            mb
+                                                        ),
+                                                    ),
+                                                    (
+                                                        "DECODER",
+                                                        format!(
+                                                            "Symphonia PCM ({:.2}×)",
+                                                            self.playback_speed
+                                                        ),
+                                                    ),
+                                                    (
+                                                        "DSP EQ",
+                                                        format!(
+                                                            "{} • Preamp {:+.1} dB • RG: {}",
+                                                            eq_state,
+                                                            self.dsp_config.preamp_db,
+                                                            self.dsp_config.replay_gain.label()
+                                                        ),
+                                                    ),
+                                                    (
+                                                        "TRANSITION",
+                                                        if self.micro_fade_in {
+                                                            "Micro Fade-In ~22 ms (ON)".to_string()
+                                                        } else {
+                                                            "OFF (Direct)".to_string()
+                                                        },
+                                                    ),
+                                                    ("OUTPUT", out_lbl.to_string()),
+                                                ] {
+                                                    ui.label(
+                                                        egui::RichText::new(k)
+                                                            .strong()
+                                                            .size(9.5)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(v)
+                                                            .monospace()
+                                                            .size(10.5)
+                                                            .color(pal.text_primary),
+                                                    );
+                                                    ui.add_space(3.0);
+                                                }
+                                            },
+                                        );
                                     } else {
                                         ui.add_space(10.0);
                                         ui.label(
@@ -11327,6 +11645,7 @@ impl eframe::App for RampApp {
                                     .show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
 
+                                        let lang = self.language;
                                         let nav_items: [(NavTab, SidebarIcon, &str, Option<usize>);
                                             11] = [
                                             (
@@ -11338,41 +11657,61 @@ impl eframe::App for RampApp {
                                             (
                                                 NavTab::SemuaLagu,
                                                 SidebarIcon::AllSongs,
-                                                "Semua Lagu",
+                                                tr(lang, "Semua Lagu", "All Songs"),
                                                 Some(self.playlist.len()),
                                             ),
                                             (
                                                 NavTab::Playlist,
                                                 SidebarIcon::Playlist,
-                                                "Playlist",
+                                                tr(lang, "Playlist", "Playlists"),
                                                 Some(self.user_playlists.len()),
                                             ),
                                             (
                                                 NavTab::Favorit,
                                                 SidebarIcon::Favorite,
-                                                "Favorit",
+                                                tr(lang, "Favorit", "Favorites"),
                                                 Some(self.favorites.len()),
                                             ),
                                             (
                                                 NavTab::Riwayat,
                                                 SidebarIcon::Recent,
-                                                "Terakhir Diputar",
+                                                tr(lang, "Terakhir Diputar", "Recently Played"),
                                                 Some(self.recently_played.len()),
                                             ),
-                                            (NavTab::Folder, SidebarIcon::Folder, "Folder", None),
-                                            (NavTab::Artis, SidebarIcon::Artist, "Artis", None),
-                                            (NavTab::Album, SidebarIcon::Album, "Album", None),
-                                            (NavTab::Genre, SidebarIcon::Genre, "Genre", None),
+                                            (
+                                                NavTab::Folder,
+                                                SidebarIcon::Folder,
+                                                tr(lang, "Folder", "Folders"),
+                                                None,
+                                            ),
+                                            (
+                                                NavTab::Artis,
+                                                SidebarIcon::Artist,
+                                                tr(lang, "Artis", "Artists"),
+                                                None,
+                                            ),
+                                            (
+                                                NavTab::Album,
+                                                SidebarIcon::Album,
+                                                tr(lang, "Album", "Albums"),
+                                                None,
+                                            ),
+                                            (
+                                                NavTab::Genre,
+                                                SidebarIcon::Genre,
+                                                tr(lang, "Genre", "Genres"),
+                                                None,
+                                            ),
                                             (
                                                 NavTab::Statistik,
                                                 SidebarIcon::Stats,
-                                                "Statistik",
+                                                tr(lang, "Statistik", "Statistics"),
                                                 None,
                                             ),
                                             (
                                                 NavTab::Pengaturan,
                                                 SidebarIcon::Settings,
-                                                "Pengaturan",
+                                                tr(lang, "Pengaturan", "Settings"),
                                                 None,
                                             ),
                                         ];
@@ -11448,9 +11787,13 @@ impl eframe::App for RampApp {
                                         |ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             ui.label(
-                                                egui::RichText::new("Tema")
-                                                    .size(11.0)
-                                                    .color(pal.text_muted),
+                                                egui::RichText::new(tr(
+                                                    self.language,
+                                                    "Tema",
+                                                    "Theme",
+                                                ))
+                                                .size(11.0)
+                                                .color(pal.text_muted),
                                             );
                                             for acc in AccentTheme::ALL {
                                                 let selected = self.accent == acc;
@@ -11517,8 +11860,9 @@ impl eframe::App for RampApp {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!(
-                                                            "{} Lagu",
-                                                            self.playlist.len()
+                                                            "{} {}",
+                                                            self.playlist.len(),
+                                                            tr(self.language, "Lagu", "Tracks")
                                                         ))
                                                         .strong()
                                                         .size(12.5)
@@ -11662,7 +12006,11 @@ impl eframe::App for RampApp {
                                                     egui::TextEdit::singleline(&mut self.cari)
                                                         .frame(false)
                                                         .hint_text(
-                                                            "Cari judul, artis, album, format... (Ctrl+F)",
+                                                            tr(
+                                                                self.language,
+                                                                "Cari judul, artis, album, format... (Ctrl+F)",
+                                                                "Search title, artist, album, format... (Ctrl+F)",
+                                                            ),
                                                         )
                                                         .desired_width(
                                                             (ui.available_width() - clear_w)
@@ -11707,12 +12055,20 @@ impl eframe::App for RampApp {
 
                             let mut sort_changed = false;
                             egui::ComboBox::from_id_salt("ramp_sort_combo")
-                                .selected_text(format!("Urut: {}", self.sort_by.label()))
+                                .selected_text(format!(
+                                    "{}: {}",
+                                    tr(self.language, "Urut", "Sort"),
+                                    self.sort_by.label_lang(self.language)
+                                ))
                                 .width(164.0)
                                 .show_ui(ui, |ui| {
                                     for opsi in SortBy::ALL {
                                         if ui
-                                            .selectable_value(&mut self.sort_by, opsi, opsi.label())
+                                            .selectable_value(
+                                                &mut self.sort_by,
+                                                opsi,
+                                                opsi.label_lang(self.language),
+                                            )
                                             .changed()
                                         {
                                             sort_changed = true;
@@ -11721,8 +12077,12 @@ impl eframe::App for RampApp {
                                 });
 
                             let dir_lbl = match (self.sort_by, self.sort_asc) {
-                                (SortBy::BaruDitambahkan, true) => "Terbaru",
-                                (SortBy::BaruDitambahkan, false) => "Terlama",
+                                (SortBy::BaruDitambahkan, true) => {
+                                    tr(self.language, "Terbaru", "Newest")
+                                }
+                                (SortBy::BaruDitambahkan, false) => {
+                                    tr(self.language, "Terlama", "Oldest")
+                                }
                                 (_, true) => "A-Z",
                                 (_, false) => "Z-A",
                             };
@@ -11886,10 +12246,24 @@ impl eframe::App for RampApp {
                             }
 
                             if !is_group_grid && !self.cached_visible_tracks.is_empty() {
+                                let hrs = self.cached_visible_total_secs / 3600;
+                                let mins = (self.cached_visible_total_secs % 3600) / 60;
+                                let dur_str = if hrs > 0 {
+                                    format!(
+                                        "{}{} {}m",
+                                        hrs,
+                                        tr(self.language, "j", "h"),
+                                        mins
+                                    )
+                                } else {
+                                    format!("{}m", mins)
+                                };
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "({} lagu)",
-                                        self.cached_visible_tracks.len()
+                                        "({} {} • {})",
+                                        self.cached_visible_tracks.len(),
+                                        tr(self.language, "lagu", "tracks"),
+                                        dur_str
                                     ))
                                     .size(12.0)
                                     .color(pal.text_muted),
@@ -11902,10 +12276,14 @@ impl eframe::App for RampApp {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    egui::RichText::new("Acak Semua")
-                                                        .strong()
-                                                        .size(12.0)
-                                                        .color(pal.text_on_accent),
+                                                    egui::RichText::new(tr(
+                                                        self.language,
+                                                        "Acak Semua",
+                                                        "Shuffle All",
+                                                    ))
+                                                    .strong()
+                                                    .size(12.0)
+                                                    .color(pal.text_on_accent),
                                                 )
                                                 .fill(acc_fill)
                                                 .rounding(egui::Rounding::same(15.0)),
@@ -11924,9 +12302,13 @@ impl eframe::App for RampApp {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    egui::RichText::new("Putar Semua")
-                                                        .size(12.0)
-                                                        .color(pal.text_primary),
+                                                    egui::RichText::new(tr(
+                                                        self.language,
+                                                        "Putar Semua",
+                                                        "Play All",
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(pal.text_primary),
                                                 )
                                                 .fill(pal.glass_elevated)
                                                 .stroke(egui::Stroke::new(
@@ -11942,6 +12324,41 @@ impl eframe::App for RampApp {
                                                 self.shuffle = false;
                                                 self.putar_dengan_konteks(ctx, first, vis);
                                                 self.simpan_config();
+                                            }
+                                        }
+
+                                        if self.list_view_mode == ListViewMode::DetailList {
+                                            if let Some(ai) = self.index_aktif {
+                                                if let Some(pos) =
+                                                    self.cached_rows.iter().position(|r| {
+                                                        matches!(r, DisplayRow::TrackRow { track_idx, .. } if *track_idx == ai)
+                                                    })
+                                                {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("◎")
+                                                                    .strong()
+                                                                    .size(13.0)
+                                                                    .color(acc_txt),
+                                                            )
+                                                            .fill(self.accent.soft_bg(pal.mode))
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                self.accent.border_tint(pal.mode),
+                                                            ))
+                                                            .rounding(egui::Rounding::same(15.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            self.language,
+                                                            "Lompat ke lagu yang sedang diputar",
+                                                            "Scroll to playing track",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.scroll_to_row = Some(pos);
+                                                    }
+                                                }
                                             }
                                         }
                                     },
@@ -12022,6 +12439,7 @@ impl eframe::App for RampApp {
                             self.accent,
                             &pal,
                             now_time,
+                            self.language,
                         );
                         if let Some(path) = act.toggle_fav {
                             self.toggle_favorite_path(path);
@@ -12556,6 +12974,7 @@ impl eframe::App for RampApp {
                                                             *track_idx,
                                                             &track.path,
                                                             is_fav,
+                                                            self.language,
                                                             &mut ctx_act,
                                                         );
                                                         if let Some(ti) = ctx_act.play_track {

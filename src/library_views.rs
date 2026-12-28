@@ -1,3 +1,4 @@
+use crate::i18n::{AppLanguage, tr};
 use crate::library::ThumbCache;
 use crate::models::{GroupCard, ListViewMode, QualityTier, Track};
 use crate::theme::*;
@@ -22,42 +23,69 @@ pub fn attach_track_context_menu(
     track_idx: usize,
     track_path: &std::path::Path,
     is_fav: bool,
+    lang: AppLanguage,
     action: &mut TrackViewAction,
 ) {
     resp.context_menu(|ui| {
-        ui.set_min_width(190.0);
-        if ui.button("▶  Putar Sekarang").clicked() {
+        ui.set_min_width(196.0);
+        if ui
+            .button(tr(lang, "▶  Putar Sekarang", "▶  Play Now"))
+            .clicked()
+        {
             action.play_track = Some(track_idx);
             ui.close_menu();
         }
-        if ui.button("⏭  Putar Berikutnya").clicked() {
+        if ui
+            .button(tr(lang, "⏭  Putar Berikutnya", "⏭  Play Next"))
+            .clicked()
+        {
             action.play_next = Some(track_idx);
             ui.close_menu();
         }
-        if ui.button("+  Tambah ke Antrean").clicked() {
+        if ui
+            .button(tr(lang, "+  Tambah ke Antrean", "+  Add to Queue"))
+            .clicked()
+        {
             action.add_to_queue = Some(track_idx);
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("+  Tambahkan ke Playlist...").clicked() {
+        if ui
+            .button(tr(
+                lang,
+                "+  Tambahkan ke Playlist...",
+                "+  Add to Playlist...",
+            ))
+            .clicked()
+        {
             action.add_to_playlist = Some(track_idx);
             ui.close_menu();
         }
         let fav_lbl = if is_fav {
-            "♥  Hapus dari Favorit"
+            tr(lang, "♥  Hapus dari Favorit", "♥  Remove from Favorites")
         } else {
-            "♡  Tambah ke Favorit"
+            tr(lang, "♡  Tambah ke Favorit", "♡  Add to Favorites")
         };
         if ui.button(fav_lbl).clicked() {
             action.toggle_fav = Some(track_path.to_path_buf());
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("🏷  Edit Tag & Cover...").clicked() {
+        if ui
+            .button(tr(lang, "🏷  Edit Tag & Cover...", "🏷  Edit Tags & Cover..."))
+            .clicked()
+        {
             action.edit_tags = Some(track_idx);
             ui.close_menu();
         }
-        if ui.button("📂  Buka Lokasi File di Explorer").clicked() {
+        if ui
+            .button(tr(
+                lang,
+                "📂  Buka Lokasi File di Explorer",
+                "📂  Open in File Explorer",
+            ))
+            .clicked()
+        {
             action.open_in_explorer = Some(track_path.to_path_buf());
             ui.close_menu();
         }
@@ -81,6 +109,7 @@ pub fn render_poweramp_tracks(
     accent: AccentTheme,
     pal: &ThemePalette,
     time_now: f64,
+    lang: AppLanguage,
 ) -> TrackViewAction {
     let mut action = TrackViewAction {
         play_track: None,
@@ -206,6 +235,7 @@ pub fn render_poweramp_tracks(
                                     track_idx,
                                     &track.path,
                                     favorites.contains(&track.path),
+                                    lang,
                                     &mut action,
                                 );
                                 if resp.clicked() {
@@ -322,6 +352,7 @@ pub fn render_poweramp_tracks(
                             track_idx,
                             &track.path,
                             is_fav,
+                            lang,
                             &mut action,
                         );
                         if heart_clicked {
@@ -488,6 +519,7 @@ pub fn render_poweramp_tracks(
                             track_idx,
                             &track.path,
                             is_fav,
+                            lang,
                             &mut action,
                         );
                         if heart_clicked {
@@ -705,6 +737,7 @@ pub fn render_poweramp_tracks(
                                     track_idx,
                                     &track.path,
                                     is_fav,
+                                    lang,
                                     &mut action,
                                 );
                                 if heart_clicked {

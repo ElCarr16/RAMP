@@ -1,4 +1,5 @@
 use crate::dsp::DspConfig;
+use crate::i18n::{AppLanguage, tr};
 use crate::playlist::UserPlaylist;
 use crate::theme::{AccentTheme, ThemeMode};
 use serde::{Deserialize, Serialize};
@@ -126,15 +127,19 @@ impl Default for SortBy {
 
 impl SortBy {
     pub fn label(&self) -> &'static str {
+        self.label_lang(AppLanguage::Indonesian)
+    }
+
+    pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
-            SortBy::Judul => "Judul",
-            SortBy::Artis => "Artis",
-            SortBy::ArtisAlbum => "Artis - Album",
-            SortBy::Album => "Album",
-            SortBy::BaruDitambahkan => "Baru Ditambahkan",
-            SortBy::Durasi => "Durasi",
-            SortBy::Kualitas => "Kualitas Audio",
-            SortBy::NamaFile => "Nama File",
+            SortBy::Judul => tr(lang, "Judul", "Title"),
+            SortBy::Artis => tr(lang, "Artis", "Artist"),
+            SortBy::ArtisAlbum => tr(lang, "Artis - Album", "Artist - Album"),
+            SortBy::Album => tr(lang, "Album", "Album"),
+            SortBy::BaruDitambahkan => tr(lang, "Baru Ditambahkan", "Recently Added"),
+            SortBy::Durasi => tr(lang, "Durasi", "Duration"),
+            SortBy::Kualitas => tr(lang, "Kualitas Audio", "Audio Quality"),
+            SortBy::NamaFile => tr(lang, "Nama File", "File Name"),
         }
     }
 
@@ -174,11 +179,15 @@ impl PlaylistSortBy {
     ];
 
     pub fn label(&self) -> &'static str {
+        self.label_lang(AppLanguage::Indonesian)
+    }
+
+    pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
-            PlaylistSortBy::Custom => "Urutan Kustom",
-            PlaylistSortBy::Name => "Nama (A–Z)",
-            PlaylistSortBy::CreatedAt => "Baru Dibuat",
-            PlaylistSortBy::TrackCount => "Jumlah Lagu",
+            PlaylistSortBy::Custom => tr(lang, "Urutan Kustom", "Custom Order"),
+            PlaylistSortBy::Name => tr(lang, "Nama (A–Z)", "Name (A–Z)"),
+            PlaylistSortBy::CreatedAt => tr(lang, "Baru Dibuat", "Recently Created"),
+            PlaylistSortBy::TrackCount => tr(lang, "Jumlah Lagu", "Track Count"),
         }
     }
 }
@@ -242,13 +251,17 @@ impl ListViewMode {
     }
 
     pub fn label(&self) -> &'static str {
+        self.label_lang(AppLanguage::Indonesian)
+    }
+
+    pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
-            ListViewMode::CompactColumns => "Multi-Kolom",
-            ListViewMode::CompactList => "Ringkas",
-            ListViewMode::DetailList => "Detail",
-            ListViewMode::CoverList => "List Cover",
-            ListViewMode::SmallGrid => "Grid Kecil",
-            ListViewMode::LargeGrid => "Grid Besar",
+            ListViewMode::CompactColumns => tr(lang, "Multi-Kolom", "Multi-Column"),
+            ListViewMode::CompactList => tr(lang, "Ringkas", "Compact"),
+            ListViewMode::DetailList => tr(lang, "Detail", "Detail"),
+            ListViewMode::CoverList => tr(lang, "List Cover", "Cover List"),
+            ListViewMode::SmallGrid => tr(lang, "Grid Kecil", "Small Grid"),
+            ListViewMode::LargeGrid => tr(lang, "Grid Besar", "Large Grid"),
         }
     }
 }
@@ -280,6 +293,7 @@ pub struct Config {
     pub enable_bg_blur: bool,
     pub enable_seek_wave: bool,
     pub micro_fade_in: bool,
+    pub language: AppLanguage,
 }
 
 impl Default for Config {
@@ -309,6 +323,7 @@ impl Default for Config {
             enable_bg_blur: true,
             enable_seek_wave: true,
             micro_fade_in: true,
+            language: AppLanguage::Indonesian,
         }
     }
 }

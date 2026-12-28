@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod dsp;
+mod i18n;
 mod library;
 mod library_views;
 mod lyrics;

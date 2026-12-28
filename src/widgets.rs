@@ -1863,14 +1863,19 @@ pub fn ramp_vinyl_deck(
     angle: f32,
     arm_pos: f32,
     swap_anim: f32,
+    swipe_dx: f32,
     accent: AccentTheme,
     pal: &ThemePalette,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
     let p = ui.painter().clone();
     let e = 1.0 - (1.0 - swap_anim.clamp(0.0, 1.0)).powi(3);
     let slide_x = (1.0 - e) * 22.0;
-    let center = egui::pos2(rect.center().x - size * 0.03 - slide_x, rect.center().y);
+    let center = egui::pos2(
+        rect.center().x - size * 0.03 - slide_x + swipe_dx * 0.55,
+        rect.center().y,
+    );
     let disc_r = size * 0.46 * (0.90 + 0.10 * e);
 
     // Shadow melayang bertingkat
@@ -2007,6 +2012,31 @@ pub fn ramp_vinyl_deck(
     p.line_segment([pivot, elbow], egui::Stroke::new(4.0_f32, arm_col1));
     p.line_segment([elbow, tip], egui::Stroke::new(3.5_f32, arm_col2));
     p.circle_filled(tip, 5.2, accent.fill_accent(pal.mode));
+
+    if swipe_dx.abs() > 24.0 {
+        let icon = if swipe_dx < 0.0 { "⏭" } else { "⏮" };
+        let hint_c = egui::pos2(
+            if swipe_dx < 0.0 {
+                rect.right() - 28.0
+            } else {
+                rect.left() + 28.0
+            },
+            rect.center().y,
+        );
+        p.circle_filled(hint_c, 22.0, pal.glass_modal);
+        p.circle_stroke(
+            hint_c,
+            22.0,
+            egui::Stroke::new(1.4_f32, accent.fill_accent(pal.mode)),
+        );
+        p.text(
+            hint_c,
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::proportional(18.0),
+            accent.text_accent(pal.mode),
+        );
+    }
 
     resp
 }
