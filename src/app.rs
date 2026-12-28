@@ -200,6 +200,7 @@ pub struct RampApp {
     spec_peaks: [f32; SPECTRUM_BANDS],
     vinyl_angle: f32,
     vinyl_arm_pos: f32,
+    vinyl_swap_anim: f32,
     seek_wave_amp: f32,
     last_frame_time: f64,
 
@@ -378,6 +379,7 @@ impl RampApp {
             spec_peaks: [0.0; SPECTRUM_BANDS],
             vinyl_angle: 0.0,
             vinyl_arm_pos: 0.0,
+            vinyl_swap_anim: 1.0,
             seek_wave_amp: 0.0,
             last_frame_time: 0.0,
             status: "Siap — Pilih lagu atau Drag & Drop folder/file audio".to_string(),
@@ -3331,6 +3333,7 @@ impl RampApp {
                 self.sedang_seek = None;
                 self.ab_loop_a = None;
                 self.ab_loop_b = None;
+                self.vinyl_swap_anim = 0.0;
                 if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
                     self.queue_pos = Some(pos);
                 }
@@ -3757,6 +3760,9 @@ impl RampApp {
         }
 
         // Morph halus gelombang progress bar One UI & posisi tonearm vinyl
+        if self.vinyl_swap_anim < 1.0 {
+            self.vinyl_swap_anim = (self.vinyl_swap_anim + dt / 0.65).min(1.0);
+        }
         let target_wave = if is_playing { 1.0 } else { 0.0 };
         self.seek_wave_amp += (target_wave - self.seek_wave_amp) * (8.5 * dt).min(1.0);
         if (target_wave - self.seek_wave_amp).abs() < 0.01 {
@@ -3887,7 +3893,8 @@ impl RampApp {
                 }
             }
 
-            self.vinyl_angle = (self.vinyl_angle + dt * 1.15) % std::f32::consts::TAU;
+            let spin_boost = 1.0 + (1.0 - self.vinyl_swap_anim) * 3.8;
+            self.vinyl_angle = (self.vinyl_angle + dt * 1.15 * spin_boost) % std::f32::consts::TAU;
         } else {
             let decay = (6.0 * dt).min(1.0);
             self.vu_left *= 1.0 - decay;
@@ -4403,16 +4410,29 @@ impl RampApp {
             }
 
             NowPlayingMode::Vinyl => {
+                let show_mini_lyric = has_synced_lyrics && !self.lyrics.is_empty();
                 if wide_stage {
                     let stage_gap = 28.0;
-                    let max_stage_w = avail.x.min(1120.0);
+                    let max_stage_w = avail.x.min(1180.0);
                     let side_pad = ((avail.x - max_stage_w) * 0.5).max(8.0);
-                    let left_w = (max_stage_w * 0.46).clamp(270.0, 410.0);
+                    let left_w = (max_stage_w * 0.48).clamp(300.0, 465.0);
                     let right_w = (max_stage_w - left_w - stage_gap).max(310.0);
-                    let deck_size = (left_w - 8.0).min(avail.y * 0.78).clamp(240.0, 368.0);
+                    let deck_size = (left_w - 4.0).min(avail.y * 0.88).clamp(280.0, 450.0);
 
-                    let est_right_h =
-                        26.0 + 38.0 + 22.0 + 14.0 + 30.0 + 14.0 + 48.0 + 14.0 + 64.0 + 12.0 + 48.0;
+                    let vinyl_lyric_h = if show_mini_lyric { 62.0 } else { 0.0 };
+                    let vinyl_spec_h = if show_mini_lyric { 52.0 } else { 64.0 };
+                    let est_right_h = 26.0
+                        + 38.0
+                        + 22.0
+                        + 14.0
+                        + 30.0
+                        + 14.0
+                        + 48.0
+                        + vinyl_lyric_h
+                        + 12.0
+                        + vinyl_spec_h
+                        + 12.0
+                        + 48.0;
                     let stage_h = deck_size.max(est_right_h).min(avail.y);
                     let top_pad = ((avail.y - stage_h) * 0.46).max(4.0);
 
@@ -4439,7 +4459,7 @@ impl RampApp {
                                     paint_ambient_halo(
                                         ui.painter(),
                                         halo_c,
-                                        deck_size * 0.64,
+                                        deck_size * 0.66,
                                         ambient_col,
                                         0.75 + audio_energy * 0.5,
                                         pal,
@@ -4453,6 +4473,7 @@ impl RampApp {
                                         self.art_fade,
                                         self.vinyl_angle,
                                         self.vinyl_arm_pos,
+                                        self.vinyl_swap_anim,
                                         self.accent,
                                         pal,
                                     );
@@ -4467,7 +4488,7 @@ impl RampApp {
 
                             ui.add_space(stage_gap);
 
-                            // Kanan: Studio Deck Info + Telemetri + Mini Spectrum + Up Next
+                            // Kanan: Studio Deck Info + Telemetri + Live Lirik + Mini Spectrum + Up Next
                             ui.allocate_ui_with_layout(
                                 egui::vec2(right_w, stage_h),
                                 egui::Layout::top_down(egui::Align::LEFT),
@@ -4543,13 +4564,26 @@ impl RampApp {
                                     ui.add_space(14.0);
                                     self.render_np_telemetry_bento(ui, &track, right_w, pal);
 
-                                    ui.add_space(14.0);
+                                    if show_mini_lyric {
+                                        ui.add_space(12.0);
+                                        if self.render_np_mini_lyric_card(
+                                            ui,
+                                            right_w,
+                                            active_lyric_idx,
+                                            pos_sec,
+                                            pal,
+                                        ) {
+                                            switch_mode = Some(NowPlayingMode::Lyrics);
+                                        }
+                                    }
+
+                                    ui.add_space(12.0);
                                     ramp_spectrum_visualizer(
                                         ui,
                                         &self.spec_smooth,
                                         &self.spec_peaks,
                                         right_w,
-                                        64.0,
+                                        vinyl_spec_h,
                                         is_playing,
                                         time_now,
                                         Some(ambient_col),
@@ -4571,8 +4605,9 @@ impl RampApp {
                         },
                     );
                 } else {
-                    let deck_size = (avail.y * 0.54).clamp(200.0, 310.0);
-                    let content_h = deck_size + 16.0 + 30.0 + 4.0 + 18.0 + 12.0 + 28.0;
+                    let deck_size = (avail.y * 0.58).clamp(220.0, 350.0);
+                    let lyric_h = if show_mini_lyric { 62.0 } else { 0.0 };
+                    let content_h = deck_size + 16.0 + 30.0 + 4.0 + 18.0 + 12.0 + lyric_h + 28.0;
                     let top_pad = ((avail.y - content_h) * 0.45).max(SPACE_SM);
 
                     ui.vertical_centered(|ui| {
@@ -4587,6 +4622,7 @@ impl RampApp {
                             self.art_fade,
                             self.vinyl_angle,
                             self.vinyl_arm_pos,
+                            self.vinyl_swap_anim,
                             self.accent,
                             pal,
                         );
@@ -4599,6 +4635,20 @@ impl RampApp {
 
                         ui.add_space(SPACE_LG);
                         self.render_now_playing_meta(ui, &track, pal);
+
+                        if show_mini_lyric {
+                            ui.add_space(SPACE_MD);
+                            let lw = (avail.x * 0.88).clamp(240.0, 460.0);
+                            if self.render_np_mini_lyric_card(
+                                ui,
+                                lw,
+                                active_lyric_idx,
+                                pos_sec,
+                                pal,
+                            ) {
+                                switch_mode = Some(NowPlayingMode::Lyrics);
+                            }
+                        }
                     });
                 }
             }
@@ -8988,6 +9038,7 @@ impl eframe::App for RampApp {
             || self.pl_drag_src.is_some()
             || (self.view_zoom_visual - self.list_view_mode.index() as f32).abs() > 0.005
             || self.zoom_toast_alpha > 0.01
+            || self.vinyl_swap_anim < 0.999
             || (!is_playing && (self.seek_wave_amp > 0.01 || self.vinyl_arm_pos > 0.01))
             || (is_playing && self.vinyl_arm_pos < 0.99);
 

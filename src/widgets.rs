@@ -1857,13 +1857,16 @@ pub fn ramp_vinyl_deck(
     art_fade: f32,
     angle: f32,
     arm_pos: f32,
+    swap_anim: f32,
     accent: AccentTheme,
     pal: &ThemePalette,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let p = ui.painter().clone();
-    let center = egui::pos2(rect.center().x - size * 0.04, rect.center().y);
-    let disc_r = size * 0.44;
+    let e = 1.0 - (1.0 - swap_anim.clamp(0.0, 1.0)).powi(3);
+    let slide_x = (1.0 - e) * 22.0;
+    let center = egui::pos2(rect.center().x - size * 0.03 - slide_x, rect.center().y);
+    let disc_r = size * 0.46 * (0.90 + 0.10 * e);
 
     // Shadow melayang bertingkat
     p.circle_filled(
@@ -1967,7 +1970,16 @@ pub fn ramp_vinyl_deck(
     );
     p.circle_filled(pivot, 4.8, pal.hires_gold);
 
-    let arm_angle: f32 = 92.0_f32 + (115.0_f32 - 92.0_f32) * arm_pos.clamp(0.0, 1.0);
+    let effective_arm = if swap_anim < 0.45 {
+        arm_pos * (1.0 - swap_anim / 0.45) * 0.25
+    } else if swap_anim < 1.0 {
+        let drop_t = (swap_anim - 0.45) / 0.55;
+        let drop_e = 1.0 - (1.0 - drop_t).powi(2);
+        arm_pos * drop_e
+    } else {
+        arm_pos
+    };
+    let arm_angle: f32 = 92.0_f32 + (115.0_f32 - 92.0_f32) * effective_arm.clamp(0.0, 1.0);
     let rad = arm_angle.to_radians();
     let arm_len = size * 0.49;
     let elbow = pivot + egui::vec2(rad.cos(), rad.sin()) * (arm_len * 0.72);
