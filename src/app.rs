@@ -7272,303 +7272,310 @@ impl RampApp {
         let mut should_save = false;
         let acc_fill = self.accent.fill_accent(pal.mode);
         let acc_txt = self.accent.text_accent(pal.mode);
-        let win_w = if ed.active_picker_tab != 0 { 540.0 } else { 460.0 };
+        let def_pos = ctx.screen_rect().center() - egui::vec2(250.0, 260.0);
 
         egui::Window::new("Edit Tag & Cover Art")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .fixed_size(egui::vec2(win_w, 0.0))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .movable(true)
+            .resizable(true)
+            .default_pos(def_pos)
+            .default_size(egui::vec2(500.0, 520.0))
+            .min_width(360.0)
+            .min_height(300.0)
             .frame(
                 egui::Frame::window(&ctx.style())
-                    .fill(pal.glass_elevated)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                    .fill(pal.glass_modal)
+                    .stroke(egui::Stroke::new(1.2_f32, pal.glass_border_strong))
                     .rounding(egui::Rounding::same(16.0))
-                    .inner_margin(egui::Margin::same(18.0)),
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 2.0,
+                        color: egui::Color32::from_black_alpha(130),
+                    })
+                    .inner_margin(egui::Margin::same(16.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            ed.path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default(),
-                        )
-                        .size(11.0)
-                        .color(pal.text_muted),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let meta_active = ed.active_picker_tab == 2;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("🔍 Cari Metadata Online")
-                                        .strong()
-                                        .size(11.0)
-                                        .color(if meta_active { pal.text_on_accent } else { acc_txt }),
+                let footer_h = 36.0;
+                let body_h = (ui.available_height() - footer_h - 10.0).max(160.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("ramp_tag_editor_body_scroll")
+                    .max_height(body_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new(
+                                    ed.path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
                                 )
-                                .fill(if meta_active { acc_fill } else { self.accent.soft_bg(pal.mode) })
-                                .stroke(egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)))
-                                .rounding(egui::Rounding::same(10.0)),
-                            )
-                            .clicked()
-                        {
-                            if meta_active {
-                                ed.active_picker_tab = 0;
+                                .size(11.0)
+                                .color(pal.text_muted),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let meta_active = ed.active_picker_tab == 2;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("🔍 Cari Metadata Online")
+                                                .strong()
+                                                .size(11.0)
+                                                .color(if meta_active { pal.text_on_accent } else { acc_txt }),
+                                        )
+                                        .fill(if meta_active { acc_fill } else { self.accent.soft_bg(pal.mode) })
+                                        .stroke(egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)))
+                                        .rounding(egui::Rounding::same(10.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    if meta_active {
+                                        ed.active_picker_tab = 0;
+                                    } else {
+                                        ed.active_picker_tab = 2;
+                                        if ed.meta_results.is_empty() && ed.meta_rx.is_none() {
+                                            ed.meta_rx = Some(spawn_metadata_search(
+                                                ed.meta_search_query.clone(),
+                                                ctx.clone(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(SPACE_SM);
+
+                        let field_w = (ui.available_width() - 96.0).max(160.0);
+                        egui::Grid::new("ramp_tag_editor_grid")
+                            .num_columns(2)
+                            .spacing([10.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Judul").size(12.0).color(pal.text_secondary));
+                                ui.add(egui::TextEdit::singleline(&mut ed.title).desired_width(field_w));
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Artis").size(12.0).color(pal.text_secondary));
+                                ui.add(egui::TextEdit::singleline(&mut ed.artist).desired_width(field_w));
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Album").size(12.0).color(pal.text_secondary));
+                                ui.add(egui::TextEdit::singleline(&mut ed.album).desired_width(field_w));
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Genre").size(12.0).color(pal.text_secondary));
+                                ui.add(egui::TextEdit::singleline(&mut ed.genre).desired_width(field_w));
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Tahun / Track").size(12.0).color(pal.text_secondary));
+                                let half_fw = ((field_w - 8.0) * 0.5).max(70.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut ed.year_str)
+                                            .hint_text("Tahun")
+                                            .desired_width(half_fw),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut ed.track_str)
+                                            .hint_text("No. Track")
+                                            .desired_width(half_fw),
+                                    );
+                                });
+                                ui.end_row();
+                            });
+
+                        ui.add_space(SPACE_SM);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let preview_rect = ui.allocate_exact_size(egui::vec2(68.0, 68.0), egui::Sense::hover()).0;
+                            ui.painter().rect(
+                                preview_rect,
+                                egui::Rounding::same(10.0),
+                                pal.glass_card,
+                                egui::Stroke::new(1.0_f32, pal.glass_border),
+                            );
+                            if let Some((_, _, _, _, ref tex)) = ed.new_cover_bytes {
+                                ui.painter().image(
+                                    tex.id(),
+                                    preview_rect.shrink(2.0),
+                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                    egui::Color32::WHITE,
+                                );
+                            } else if ed.new_cover_path.is_none() {
+                                if let Some(tex) = self.thumb_cache.get_or_request(&ed.path) {
+                                    ui.painter().image(
+                                        tex.id(),
+                                        preview_rect.shrink(2.0),
+                                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    ui.painter().text(
+                                        preview_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "♪",
+                                        egui::FontId::proportional(24.0),
+                                        pal.text_muted,
+                                    );
+                                }
                             } else {
-                                ed.active_picker_tab = 2;
-                                if ed.meta_results.is_empty() && ed.meta_rx.is_none() {
-                                    ed.meta_rx = Some(spawn_metadata_search(
-                                        ed.meta_search_query.clone(),
+                                ui.painter().text(
+                                    preview_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "FILE",
+                                    egui::FontId::proportional(13.0),
+                                    acc_txt,
+                                );
+                            }
+
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Pilih File Cover...")
+                                                    .size(11.5)
+                                                    .color(pal.text_primary),
+                                            )
+                                            .fill(pal.glass_pill)
+                                            .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                            .rounding(egui::Rounding::same(10.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        if let Some(img_path) = rfd::FileDialog::new()
+                                            .add_filter("Gambar", &["png", "jpg", "jpeg", "webp"])
+                                            .pick_file()
+                                        {
+                                            ed.new_cover_path = Some(img_path);
+                                            ed.new_cover_bytes = None;
+                                        }
+                                    }
+
+                                    let cover_active = ed.active_picker_tab == 1;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("🔍 Cari Cover Online")
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(if cover_active { pal.text_on_accent } else { acc_txt }),
+                                            )
+                                            .fill(if cover_active { acc_fill } else { self.accent.soft_bg(pal.mode) })
+                                            .stroke(egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)))
+                                            .rounding(egui::Rounding::same(10.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        if cover_active {
+                                            ed.active_picker_tab = 0;
+                                        } else {
+                                            ed.active_picker_tab = 1;
+                                            if ed.cover_results.is_empty() && ed.cover_rx.is_none() {
+                                                ed.cover_rx = Some(spawn_cover_search(
+                                                    ed.cover_search_query.clone(),
+                                                    ctx.clone(),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                });
+
+                                if let Some((_, w, h, lbl, _)) = &ed.new_cover_bytes {
+                                    let lbl_s = format!("Dipilih: {} ({} × {} px)", lbl, w, h);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(lbl_s).size(11.0).color(acc_txt));
+                                        if ui.small_button("×").on_hover_text("Batalkan cover").clicked() {
+                                            ed.new_cover_bytes = None;
+                                        }
+                                    });
+                                } else {
+                                    let cover_name = ed.new_cover_path.as_ref().map(|cp| {
+                                        cp.file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_default()
+                                    });
+                                    if let Some(cname) = cover_name {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(cname).size(11.0).color(acc_txt));
+                                            if ui.small_button("×").on_hover_text("Batalkan cover baru").clicked() {
+                                                ed.new_cover_path = None;
+                                            }
+                                        });
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new("Pilih dari file lokal atau cari online ala Poweramp")
+                                                .size(10.5)
+                                                .color(pal.text_muted),
+                                        );
+                                    }
+                                }
+                            });
+                        });
+
+                        // === PANEL PICKER ONLINE (COVER ART / METADATA) ===
+                        if ed.active_picker_tab == 1 {
+                            ui.add_space(SPACE_SM);
+                            ui.separator();
+                            ui.add_space(SPACE_XS);
+                            let q_w = (ui.available_width() - 96.0).max(120.0);
+                            ui.horizontal(|ui| {
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut ed.cover_search_query)
+                                        .hint_text("Kata kunci cover (Judul / Artis / Album)...")
+                                        .desired_width(q_w),
+                                );
+                                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let searching = ed.cover_rx.is_some();
+                                if (enter
+                                    || ui
+                                        .add_enabled(
+                                            !searching,
+                                            egui::Button::new(
+                                                egui::RichText::new(if searching { "Mencari..." } else { "Cari Cover" })
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(pal.text_on_accent),
+                                            )
+                                            .fill(acc_fill)
+                                            .rounding(egui::Rounding::same(10.0)),
+                                        )
+                                        .clicked())
+                                    && !searching
+                                {
+                                    ed.cover_rx = Some(spawn_cover_search(
+                                        ed.cover_search_query.clone(),
                                         ctx.clone(),
                                     ));
                                 }
-                            }
-                        }
-                    });
-                });
-                ui.add_space(SPACE_SM);
-
-                egui::Grid::new("ramp_tag_editor_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Judul").size(12.0).color(pal.text_secondary));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ed.title)
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(egui::RichText::new("Artis").size(12.0).color(pal.text_secondary));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ed.artist)
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(egui::RichText::new("Album").size(12.0).color(pal.text_secondary));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ed.album)
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(egui::RichText::new("Genre").size(12.0).color(pal.text_secondary));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ed.genre)
-                                .desired_width(340.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(egui::RichText::new("Tahun / Track").size(12.0).color(pal.text_secondary));
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut ed.year_str)
-                                    .hint_text("Tahun (mis. 2024)")
-                                    .desired_width(164.0),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut ed.track_str)
-                                    .hint_text("No. Track")
-                                    .desired_width(164.0),
-                            );
-                        });
-                        ui.end_row();
-                    });
-
-                ui.add_space(SPACE_SM);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    // Preview Cover Art (72x72)
-                    let preview_rect = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover()).0;
-                    ui.painter().rect(
-                        preview_rect,
-                        egui::Rounding::same(10.0),
-                        pal.glass_card,
-                        egui::Stroke::new(1.0_f32, pal.glass_border),
-                    );
-                    if let Some((_, _, _, _, ref tex)) = ed.new_cover_bytes {
-                        ui.painter().image(
-                            tex.id(),
-                            preview_rect.shrink(2.0),
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    } else if ed.new_cover_path.is_none() {
-                        if let Some(tex) = self.thumb_cache.get_or_request(&ed.path) {
-                            ui.painter().image(
-                                tex.id(),
-                                preview_rect.shrink(2.0),
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                egui::Color32::WHITE,
-                            );
-                        } else {
-                            ui.painter().text(
-                                preview_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "♪",
-                                egui::FontId::proportional(24.0),
-                                pal.text_muted,
-                            );
-                        }
-                    } else {
-                        ui.painter().text(
-                            preview_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "FILE",
-                            egui::FontId::proportional(13.0),
-                            acc_txt,
-                        );
-                    }
-
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("Pilih File Cover...")
-                                            .size(11.5)
-                                            .color(pal.text_primary),
-                                    )
-                                    .fill(pal.glass_pill)
-                                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
-                                    .rounding(egui::Rounding::same(10.0)),
-                                )
-                                .clicked()
-                            {
-                                if let Some(img_path) = rfd::FileDialog::new()
-                                    .add_filter("Gambar", &["png", "jpg", "jpeg", "webp"])
-                                    .pick_file()
-                                {
-                                    ed.new_cover_path = Some(img_path);
-                                    ed.new_cover_bytes = None;
-                                }
-                            }
-
-                            let cover_active = ed.active_picker_tab == 1;
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("🔍 Cari Cover Online")
-                                            .strong()
-                                            .size(11.5)
-                                            .color(if cover_active { pal.text_on_accent } else { acc_txt }),
-                                    )
-                                    .fill(if cover_active { acc_fill } else { self.accent.soft_bg(pal.mode) })
-                                    .stroke(egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)))
-                                    .rounding(egui::Rounding::same(10.0)),
-                                )
-                                .clicked()
-                            {
-                                if cover_active {
-                                    ed.active_picker_tab = 0;
-                                } else {
-                                    ed.active_picker_tab = 1;
-                                    if ed.cover_results.is_empty() && ed.cover_rx.is_none() {
-                                        ed.cover_rx = Some(spawn_cover_search(
-                                            ed.cover_search_query.clone(),
-                                            ctx.clone(),
-                                        ));
-                                    }
-                                }
-                            }
-                        });
-
-                        if let Some((_, w, h, lbl, _)) = &ed.new_cover_bytes {
-                            let lbl_s = format!("Dipilih: {} ({} × {} px)", lbl, w, h);
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(lbl_s).size(11.0).color(acc_txt));
-                                if ui.small_button("×").on_hover_text("Batalkan cover").clicked() {
-                                    ed.new_cover_bytes = None;
-                                }
                             });
-                        } else {
-                            let cover_name = ed.new_cover_path.as_ref().map(|cp| {
-                                cp.file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_default()
-                            });
-                            if let Some(cname) = cover_name {
+                            ui.add_space(SPACE_XS);
+
+                            if ed.cover_rx.is_some() {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(cname).size(11.0).color(acc_txt));
-                                    if ui.small_button("×").on_hover_text("Batalkan cover baru").clicked() {
-                                        ed.new_cover_path = None;
-                                    }
+                                    ui.spinner();
+                                    ui.label(egui::RichText::new("Mengambil cover resolusi tinggi...").size(11.5).color(pal.text_secondary));
                                 });
-                            } else {
-                                ui.label(
-                                    egui::RichText::new("Pilih dari file lokal atau cari online ala Poweramp")
-                                        .size(10.5)
-                                        .color(pal.text_muted),
-                                );
-                            }
-                        }
-                    });
-                });
+                            } else if let Some(err) = &ed.cover_error {
+                                ui.label(egui::RichText::new(err).size(11.5).color(pal.danger_red));
+                            } else if !ed.cover_results.is_empty() {
+                                let mut picked_cover: Option<usize> = None;
+                                let avail_grid_w = (ui.available_width() - 6.0).max(220.0);
+                                let cols = ((avail_grid_w / 138.0).floor() as usize).clamp(2, 4);
+                                let gap = 8.0_f32;
+                                let card_w = ((avail_grid_w - gap * (cols as f32 - 1.0)) / cols as f32).max(100.0);
 
-                // === PANEL PICKER ONLINE (COVER ART / METADATA) ===
-                if ed.active_picker_tab == 1 {
-                    ui.add_space(SPACE_SM);
-                    ui.separator();
-                    ui.add_space(SPACE_XS);
-                    ui.horizontal(|ui| {
-                        let te = ui.add(
-                            egui::TextEdit::singleline(&mut ed.cover_search_query)
-                                .hint_text("Kata kunci cover (Judul / Artis / Album)...")
-                                .desired_width(370.0),
-                        );
-                        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let searching = ed.cover_rx.is_some();
-                        if (enter
-                            || ui
-                                .add_enabled(
-                                    !searching,
-                                    egui::Button::new(
-                                        egui::RichText::new(if searching { "Mencari..." } else { "Cari Cover" })
-                                            .strong()
-                                            .size(11.5)
-                                            .color(pal.text_on_accent),
-                                    )
-                                    .fill(acc_fill)
-                                    .rounding(egui::Rounding::same(10.0)),
-                                )
-                                .clicked())
-                            && !searching
-                        {
-                            ed.cover_rx = Some(spawn_cover_search(
-                                ed.cover_search_query.clone(),
-                                ctx.clone(),
-                            ));
-                        }
-                    });
-                    ui.add_space(SPACE_XS);
-
-                    if ed.cover_rx.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new("Mengambil cover resolusi tinggi...").size(11.5).color(pal.text_secondary));
-                        });
-                    } else if let Some(err) = &ed.cover_error {
-                        ui.label(egui::RichText::new(err).size(11.5).color(pal.danger_red));
-                    } else if !ed.cover_results.is_empty() {
-                        let mut picked_cover: Option<usize> = None;
-                        egui::ScrollArea::vertical()
-                            .id_salt("ramp_online_cover_scroll")
-                            .max_height(240.0)
-                            .show(ui, |ui| {
-                                let cols = 3usize;
-                                let card_w = 152.0_f32;
                                 for chunk in (0..ed.cover_results.len()).collect::<Vec<_>>().chunks(cols) {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.spacing_mut().item_spacing.x = gap;
                                         for &ci in chunk {
                                             let (ref cand, ref tex) = ed.cover_results[ci];
                                             let (rect, resp) = ui.allocate_exact_size(
-                                                egui::vec2(card_w, card_w + 32.0),
+                                                egui::vec2(card_w, card_w + 28.0),
                                                 egui::Sense::click(),
                                             );
                                             ui.painter().rect(
@@ -7581,8 +7588,8 @@ impl RampApp {
                                                 ),
                                             );
                                             let img_r = egui::Rect::from_min_size(
-                                                rect.min + egui::vec2(8.0, 8.0),
-                                                egui::vec2(card_w - 16.0, card_w - 16.0),
+                                                rect.min + egui::vec2(6.0, 6.0),
+                                                egui::vec2(card_w - 12.0, card_w - 12.0),
                                             );
                                             ui.painter().image(
                                                 tex.id(),
@@ -7590,25 +7597,28 @@ impl RampApp {
                                                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                                                 egui::Color32::WHITE,
                                             );
-                                            // Badge Resolusi (mis. 1000×1000 px)
                                             let res_r = egui::Rect::from_min_size(
                                                 egui::pos2(img_r.left() + 4.0, img_r.bottom() - 20.0),
-                                                egui::vec2(84.0, 16.0),
+                                                egui::vec2(78.0, 16.0),
                                             );
                                             ui.painter().rect_filled(
                                                 res_r,
                                                 egui::Rounding::same(5.0),
-                                                egui::Color32::from_black_alpha(190),
+                                                egui::Color32::from_black_alpha(195),
                                             );
                                             ui.painter().text(
                                                 res_r.center(),
                                                 egui::Align2::CENTER_CENTER,
-                                                format!("{}×{} px", cand.width, cand.height),
+                                                format!("{}×{}", cand.width, cand.height),
                                                 egui::FontId::monospace(9.5),
                                                 egui::Color32::WHITE,
                                             );
-                                            ui.painter().text(
-                                                egui::pos2(rect.left() + 8.0, img_r.bottom() + 12.0),
+                                            let lbl_r = egui::Rect::from_min_max(
+                                                egui::pos2(rect.left() + 6.0, img_r.bottom() + 2.0),
+                                                egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
+                                            );
+                                            ui.painter().with_clip_rect(lbl_r).text(
+                                                egui::pos2(lbl_r.left(), lbl_r.center().y),
                                                 egui::Align2::LEFT_CENTER,
                                                 &cand.album,
                                                 egui::FontId::proportional(10.5),
@@ -7621,69 +7631,65 @@ impl RampApp {
                                     });
                                     ui.add_space(6.0);
                                 }
+                                if let Some(ci) = picked_cover {
+                                    let (ref cand, ref tex) = ed.cover_results[ci];
+                                    ed.new_cover_bytes = Some((
+                                        cand.bytes.clone(),
+                                        cand.width,
+                                        cand.height,
+                                        cand.album.clone(),
+                                        tex.clone(),
+                                    ));
+                                    ed.new_cover_path = None;
+                                    ed.active_picker_tab = 0;
+                                }
+                            }
+                        } else if ed.active_picker_tab == 2 {
+                            ui.add_space(SPACE_SM);
+                            ui.separator();
+                            ui.add_space(SPACE_XS);
+                            let q_w = (ui.available_width() - 90.0).max(120.0);
+                            ui.horizontal(|ui| {
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut ed.meta_search_query)
+                                        .hint_text("Kata kunci lagu (Judul / Artis)...")
+                                        .desired_width(q_w),
+                                );
+                                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let searching = ed.meta_rx.is_some();
+                                if (enter
+                                    || ui
+                                        .add_enabled(
+                                            !searching,
+                                            egui::Button::new(
+                                                egui::RichText::new(if searching { "Mencari..." } else { "Cari Tag" })
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(pal.text_on_accent),
+                                            )
+                                            .fill(acc_fill)
+                                            .rounding(egui::Rounding::same(10.0)),
+                                        )
+                                        .clicked())
+                                    && !searching
+                                {
+                                    ed.meta_rx = Some(spawn_metadata_search(
+                                        ed.meta_search_query.clone(),
+                                        ctx.clone(),
+                                    ));
+                                }
                             });
-                        if let Some(ci) = picked_cover {
-                            let (ref cand, ref tex) = ed.cover_results[ci];
-                            ed.new_cover_bytes = Some((
-                                cand.bytes.clone(),
-                                cand.width,
-                                cand.height,
-                                cand.album.clone(),
-                                tex.clone(),
-                            ));
-                            ed.new_cover_path = None;
-                            ed.active_picker_tab = 0;
-                        }
-                    }
-                } else if ed.active_picker_tab == 2 {
-                    ui.add_space(SPACE_SM);
-                    ui.separator();
-                    ui.add_space(SPACE_XS);
-                    ui.horizontal(|ui| {
-                        let te = ui.add(
-                            egui::TextEdit::singleline(&mut ed.meta_search_query)
-                                .hint_text("Kata kunci lagu (Judul / Artis)...")
-                                .desired_width(370.0),
-                        );
-                        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let searching = ed.meta_rx.is_some();
-                        if (enter
-                            || ui
-                                .add_enabled(
-                                    !searching,
-                                    egui::Button::new(
-                                        egui::RichText::new(if searching { "Mencari..." } else { "Cari Tag" })
-                                            .strong()
-                                            .size(11.5)
-                                            .color(pal.text_on_accent),
-                                    )
-                                    .fill(acc_fill)
-                                    .rounding(egui::Rounding::same(10.0)),
-                                )
-                                .clicked())
-                            && !searching
-                        {
-                            ed.meta_rx = Some(spawn_metadata_search(
-                                ed.meta_search_query.clone(),
-                                ctx.clone(),
-                            ));
-                        }
-                    });
-                    ui.add_space(SPACE_XS);
+                            ui.add_space(SPACE_XS);
 
-                    if ed.meta_rx.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new("Mencari metadata lagu online...").size(11.5).color(pal.text_secondary));
-                        });
-                    } else if let Some(err) = &ed.meta_error {
-                        ui.label(egui::RichText::new(err).size(11.5).color(pal.danger_red));
-                    } else if !ed.meta_results.is_empty() {
-                        let mut picked_meta: Option<usize> = None;
-                        egui::ScrollArea::vertical()
-                            .id_salt("ramp_online_meta_scroll")
-                            .max_height(210.0)
-                            .show(ui, |ui| {
+                            if ed.meta_rx.is_some() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(egui::RichText::new("Mencari metadata lagu online...").size(11.5).color(pal.text_secondary));
+                                });
+                            } else if let Some(err) = &ed.meta_error {
+                                ui.label(egui::RichText::new(err).size(11.5).color(pal.danger_red));
+                            } else if !ed.meta_results.is_empty() {
+                                let mut picked_meta: Option<usize> = None;
                                 for (mi, m) in ed.meta_results.iter().enumerate() {
                                     let (rect, resp) = ui.allocate_exact_size(
                                         egui::vec2(ui.available_width(), 44.0),
@@ -7698,7 +7704,8 @@ impl RampApp {
                                             if resp.hovered() { acc_fill } else { pal.glass_border },
                                         ),
                                     );
-                                    ui.painter().text(
+                                    let txt_clip = rect.shrink2(egui::vec2(10.0, 2.0));
+                                    ui.painter().with_clip_rect(txt_clip).text(
                                         egui::pos2(rect.left() + 10.0, rect.top() + 13.0),
                                         egui::Align2::LEFT_CENTER,
                                         format!("{} — {}", m.title, m.artist),
@@ -7707,46 +7714,41 @@ impl RampApp {
                                     );
                                     let yr = m.year.map(|y| y.to_string()).unwrap_or_else(|| "-".to_string());
                                     let dur_s = format_durasi(Duration::from_secs(m.duration_secs));
-                                    ui.painter().text(
+                                    ui.painter().with_clip_rect(txt_clip).text(
                                         egui::pos2(rect.left() + 10.0, rect.top() + 30.0),
                                         egui::Align2::LEFT_CENTER,
                                         format!("{} • {} • {} • {}", m.album, yr, m.genre, dur_s),
                                         egui::FontId::proportional(10.5),
                                         pal.text_secondary,
                                     );
-                                    ui.painter().text(
-                                        egui::pos2(rect.right() - 10.0, rect.center().y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        "Pilih",
-                                        egui::FontId::proportional(11.0),
-                                        acc_txt,
-                                    );
                                     if resp.clicked() {
                                         picked_meta = Some(mi);
                                     }
                                     ui.add_space(4.0);
                                 }
-                            });
-                        if let Some(mi) = picked_meta {
-                            let m = &ed.meta_results[mi];
-                            ed.title = m.title.clone();
-                            ed.artist = m.artist.clone();
-                            ed.album = m.album.clone();
-                            if !m.genre.is_empty() {
-                                ed.genre = m.genre.clone();
+                                if let Some(mi) = picked_meta {
+                                    let m = &ed.meta_results[mi];
+                                    ed.title = m.title.clone();
+                                    ed.artist = m.artist.clone();
+                                    ed.album = m.album.clone();
+                                    if !m.genre.is_empty() {
+                                        ed.genre = m.genre.clone();
+                                    }
+                                    if let Some(y) = m.year {
+                                        ed.year_str = y.to_string();
+                                    }
+                                    if let Some(tn) = m.track_number {
+                                        ed.track_str = tn.to_string();
+                                    }
+                                    ed.active_picker_tab = 0;
+                                }
                             }
-                            if let Some(y) = m.year {
-                                ed.year_str = y.to_string();
-                            }
-                            if let Some(tn) = m.track_number {
-                                ed.track_str = tn.to_string();
-                            }
-                            ed.active_picker_tab = 0;
                         }
-                    }
-                }
+                    });
 
-                ui.add_space(SPACE_MD);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
@@ -7835,25 +7837,36 @@ impl RampApp {
         let acc_txt = self.accent.text_accent(pal.mode);
         let mut chosen_idx: Option<usize> = None;
 
+        let def_pos = ctx.screen_rect().center() - egui::vec2(260.0, 220.0);
         egui::Window::new("Pilih & Tanamkan Lirik (LRCLIB)")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .fixed_size(egui::vec2(520.0, 0.0))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .movable(true)
+            .resizable(true)
+            .default_pos(def_pos)
+            .default_size(egui::vec2(520.0, 440.0))
+            .min_width(360.0)
+            .min_height(260.0)
             .frame(
                 egui::Frame::window(&ctx.style())
-                    .fill(pal.glass_elevated)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                    .fill(pal.glass_modal)
+                    .stroke(egui::Stroke::new(1.2_f32, pal.glass_border_strong))
                     .rounding(egui::Rounding::same(16.0))
-                    .inner_margin(egui::Margin::same(18.0)),
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 2.0,
+                        color: egui::Color32::from_black_alpha(130),
+                    })
+                    .inner_margin(egui::Margin::same(16.0)),
             )
             .show(ctx, |ui| {
+                let q_w = (ui.available_width() - 96.0).max(120.0);
                 ui.horizontal(|ui| {
                     let te = ui.add(
                         egui::TextEdit::singleline(&mut self.lyrics_picker_query)
                             .hint_text("Cari judul & artis di LRCLIB...")
-                            .desired_width(370.0),
+                            .desired_width(q_w),
                     );
                     let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let searching = self.lrc_rx.is_some();
