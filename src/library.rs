@@ -592,6 +592,12 @@ impl ThumbCache {
         self.pending.remove(path);
         self.order.retain(|p| p != path);
     }
+
+    pub fn clear(&mut self) {
+        self.loaded.clear();
+        self.pending.clear();
+        self.order.clear();
+    }
 }
 
 /// Menyimpan perubahan tag metadata & gambar Cover Art langsung ke file audio via `lofty`
@@ -625,14 +631,20 @@ pub fn save_track_tags(
         tag.set_title(title.trim().to_string());
         tag.set_artist(artist.trim().to_string());
         tag.set_album(album.trim().to_string());
-        if !genre.trim().is_empty() {
+        if genre.trim().is_empty() {
+            tag.remove_key(&lofty::prelude::ItemKey::Genre);
+        } else {
             tag.set_genre(genre.trim().to_string());
         }
         if let Some(y) = year {
             tag.set_year(y);
+        } else {
+            tag.remove_key(&lofty::prelude::ItemKey::Year);
         }
         if let Some(tn) = track_number {
             tag.set_track(tn);
+        } else {
+            tag.remove_key(&lofty::prelude::ItemKey::TrackNumber);
         }
         if let Some(raw_bytes) = new_cover_bytes {
             let pic = Picture::new_unchecked(

@@ -71,6 +71,7 @@ pub enum NavTab {
     Album,
     Genre,
     Statistik,
+    Pengaturan,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
@@ -275,6 +276,10 @@ pub struct Config {
     pub total_listening_secs: u64,
     pub dsp: DspConfig,
     pub mini_always_on_top: bool,
+    pub audio_output_device: Option<String>,
+    pub enable_bg_blur: bool,
+    pub enable_seek_wave: bool,
+    pub micro_fade_in: bool,
 }
 
 impl Default for Config {
@@ -300,6 +305,10 @@ impl Default for Config {
             total_listening_secs: 0,
             dsp: DspConfig::default(),
             mini_always_on_top: true,
+            audio_output_device: None,
+            enable_bg_blur: true,
+            enable_seek_wave: true,
+            micro_fade_in: true,
         }
     }
 }

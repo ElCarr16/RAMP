@@ -56,24 +56,13 @@ impl LyricsData {
     }
 }
 
-/// Memuat lirik dari file `.lrc` di sebelah file lagu, atau dari tag Lyrics yang tertanam di audio
+/// Memuat lirik dari tag Lyrics yang tertanam di audio (prioritas jika tersinkron) atau file `.lrc` di sebelah file lagu
 pub fn load_lyrics_for_track(audio_path: &Path) -> LyricsData {
-    // 1. Cek file sidecar `.lrc` di sebelah file lagu
-    let lrc_path = audio_path.with_extension("lrc");
-    if lrc_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&lrc_path) {
-            let parsed = parse_lyrics_text(&raw, "File .LRC");
-            if !parsed.is_empty() {
-                return parsed;
-            }
-        }
-    }
+    let mut best_plain: Option<LyricsData> = None;
 
-    // 2. Cek embedded tag Lyrics dalam FLAC/MP3/OGG (termasuk tag custom SYNCEDLYRICS)
+    // 1. Cek embedded tag Lyrics dalam FLAC/MP3/OGG/M4A (prioritaskan jika synced)
     if let Ok(probe) = Probe::open(audio_path) {
         if let Ok(tagged) = probe.read() {
-            let mut best_plain: Option<LyricsData> = None;
-
             for tag in tagged.tags() {
                 if let Some(text) = tag.get_string(&ItemKey::Lyrics) {
                     let parsed = parse_lyrics_text(text, "Tag Embedded");
@@ -107,14 +96,24 @@ pub fn load_lyrics_for_track(audio_path: &Path) -> LyricsData {
                     }
                 }
             }
+        }
+    }
 
-            if let Some(plain) = best_plain {
-                return plain;
+    // 2. Cek file sidecar `.lrc` di sebelah file lagu
+    let lrc_path = audio_path.with_extension("lrc");
+    if lrc_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&lrc_path) {
+            let parsed = parse_lyrics_text(&raw, "File .LRC");
+            if parsed.is_synced {
+                return parsed;
+            }
+            if !parsed.is_empty() && best_plain.is_none() {
+                best_plain = Some(parsed);
             }
         }
     }
 
-    LyricsData::default()
+    best_plain.unwrap_or_default()
 }
 
 pub fn parse_lyrics_text(raw: &str, source: &str) -> LyricsData {
