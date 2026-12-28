@@ -10626,193 +10626,197 @@ impl eframe::App for RampApp {
                             let right_w = (total_w * 0.30).clamp(306.0, 338.0);
                             let center_w = (total_w - left_w - right_w - SPACE_MD * 2.0).max(230.0);
 
-                            ui.allocate_ui_with_layout(
+                            let (bar_rect, _) = ui.allocate_exact_size(
                                 egui::vec2(total_w, 64.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = SPACE_MD;
+                                egui::Sense::hover(),
+                            );
+                            let left_rect =
+                                egui::Rect::from_min_size(bar_rect.min, egui::vec2(left_w, 64.0));
+                            let center_rect = egui::Rect::from_min_size(
+                                egui::pos2(bar_rect.left() + left_w + SPACE_MD, bar_rect.top()),
+                                egui::vec2(center_w, 64.0),
+                            );
+                            let right_rect = egui::Rect::from_min_size(
+                                egui::pos2(bar_rect.right() - right_w, bar_rect.top()),
+                                egui::vec2(right_w, 64.0),
+                            );
 
-                                    // KOLOM KIRI: Cover + Judul + Artis + Quality Badge
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(left_w, 64.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.set_min_width(left_w);
-                                            let (art_rect, art_resp) = ui.allocate_exact_size(
-                                                egui::vec2(54.0, 54.0),
-                                                egui::Sense::click(),
-                                            );
-                                            if self.album_art.is_some()
-                                                || self.album_art_prev.is_some()
-                                            {
-                                                let drew = paint_cover_crossfade(
-                                                    ui,
-                                                    art_rect,
-                                                    self.album_art_prev.as_ref(),
-                                                    self.album_art.as_ref(),
-                                                    self.art_fade,
-                                                    9.0,
-                                                );
-                                                if !drew {
-                                                    ui.painter().rect(
-                                                        art_rect,
-                                                        egui::Rounding::same(9.0),
-                                                        pal.glass_card,
-                                                        egui::Stroke::new(
-                                                            1.0_f32,
-                                                            pal.glass_border,
-                                                        ),
-                                                    );
-                                                }
-                                                ui.painter().rect_stroke(
-                                                    art_rect,
-                                                    egui::Rounding::same(9.0),
-                                                    egui::Stroke::new(
-                                                        1.0_f32,
-                                                        if art_resp.hovered() {
-                                                            acc_fill
-                                                        } else {
-                                                            pal.glass_border_strong
-                                                        },
-                                                    ),
-                                                );
+                            // KOLOM KIRI: Cover + Judul + Artis + Quality Badge (Fixed Rect + Clip)
+                            let mut left_child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(left_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            left_child.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+                            left_child.spacing_mut().item_spacing.x = 0.0;
+                            {
+                                let ui = &mut left_child;
+                                let (art_rect, art_resp) = ui.allocate_exact_size(
+                                    egui::vec2(54.0, 54.0),
+                                    egui::Sense::click(),
+                                );
+                                if self.album_art.is_some() || self.album_art_prev.is_some() {
+                                    let drew = paint_cover_crossfade(
+                                        ui,
+                                        art_rect,
+                                        self.album_art_prev.as_ref(),
+                                        self.album_art.as_ref(),
+                                        self.art_fade,
+                                        9.0,
+                                    );
+                                    if !drew {
+                                        ui.painter().rect(
+                                            art_rect,
+                                            egui::Rounding::same(9.0),
+                                            pal.glass_card,
+                                            egui::Stroke::new(1.0_f32, pal.glass_border),
+                                        );
+                                    }
+                                    ui.painter().rect_stroke(
+                                        art_rect,
+                                        egui::Rounding::same(9.0),
+                                        egui::Stroke::new(
+                                            1.0_f32,
+                                            if art_resp.hovered() {
+                                                acc_fill
                                             } else {
-                                                ui.painter().rect(
-                                                    art_rect,
-                                                    egui::Rounding::same(9.0),
-                                                    pal.glass_card,
-                                                    egui::Stroke::new(1.0_f32, pal.glass_border),
-                                                );
-                                                ui.painter().text(
-                                                    art_rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    "RAMP",
-                                                    egui::FontId::proportional(11.0),
-                                                    acc_txt,
-                                                );
-                                            }
+                                                pal.glass_border_strong
+                                            },
+                                        ),
+                                    );
+                                } else {
+                                    ui.painter().rect(
+                                        art_rect,
+                                        egui::Rounding::same(9.0),
+                                        pal.glass_card,
+                                        egui::Stroke::new(1.0_f32, pal.glass_border),
+                                    );
+                                    ui.painter().text(
+                                        art_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "RAMP",
+                                        egui::FontId::proportional(11.0),
+                                        acc_txt,
+                                    );
+                                }
 
-                                            let art_tip = if self.tab_aktif == NavTab::NowPlaying {
-                                                "Klik untuk kembali ke tampilan sebelumnya (Esc)"
-                                            } else {
-                                                "Klik untuk membuka tampilan Now Playing"
-                                            };
-                                            if art_resp.on_hover_text(art_tip).clicked() {
-                                                self.toggle_now_playing();
-                                            }
+                                let art_tip = if self.tab_aktif == NavTab::NowPlaying {
+                                    "Klik untuk kembali ke tampilan sebelumnya (Esc)"
+                                } else {
+                                    "Klik untuk membuka tampilan Now Playing"
+                                };
+                                if art_resp.on_hover_text(art_tip).clicked() {
+                                    self.toggle_now_playing();
+                                }
 
-                                            ui.add_space(10.0);
+                                let info_w = (left_w - 64.0).max(80.0);
+                                let info_rect = egui::Rect::from_min_size(
+                                    egui::pos2(left_rect.left() + 64.0, left_rect.top() + 4.0),
+                                    egui::vec2(info_w, 56.0),
+                                );
+                                let mut info_child = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(info_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                                );
+                                info_child.set_clip_rect(info_rect.intersect(ui.clip_rect()));
+                                info_child.set_max_width(info_w);
 
-                                            let info_w = (left_w - 64.0).max(80.0);
-                                            let active_track = self
-                                                .index_aktif
-                                                .and_then(|i| self.playlist.get(i))
-                                                .cloned();
+                                let active_track = self
+                                    .index_aktif
+                                    .and_then(|i| self.playlist.get(i))
+                                    .cloned();
+                                {
+                                    let ui = &mut info_child;
+                                    if let Some(track) = active_track {
+                                        let is_fav = self.favorites.contains(&track.path);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let title_max = (info_w - 50.0).max(40.0);
                                             ui.allocate_ui_with_layout(
-                                                egui::vec2(info_w, 56.0),
-                                                egui::Layout::top_down(egui::Align::LEFT),
+                                                egui::vec2(title_max, 18.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
-                                                    if let Some(track) = active_track {
-                                                        let is_fav =
-                                                            self.favorites.contains(&track.path);
-                                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                                        ui.add_space(2.0);
-                                                        ui.horizontal(|ui| {
-                                                            let title_max =
-                                                                (info_w - 50.0).max(52.0);
-                                                            ui.allocate_ui(
-                                                                egui::vec2(title_max, 18.0),
-                                                                |ui| {
-                                                                    ui.add(
-                                                                        egui::Label::new(
-                                                                            egui::RichText::new(
-                                                                                &track.judul,
-                                                                            )
-                                                                            .strong()
-                                                                            .size(13.0)
-                                                                            .color(
-                                                                                pal.text_primary,
-                                                                            ),
-                                                                        )
-                                                                        .truncate(),
-                                                                    );
-                                                                },
-                                                            );
-                                                            if ramp_heart_button(
-                                                                ui, is_fav, 20.0, &pal,
-                                                            )
-                                                            .clicked()
-                                                            {
-                                                                self.toggle_favorite_path(
-                                                                    track.path.clone(),
-                                                                );
-                                                            }
-                                                            if ramp_add_playlist_button(
-                                                                ui,
-                                                                20.0,
-                                                                self.accent,
-                                                                &pal,
-                                                            )
-                                                            .clicked()
-                                                            {
-                                                                self.add_to_playlist_track =
-                                                                    self.index_aktif;
-                                                            }
-                                                        });
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                egui::RichText::new(&track.artis)
-                                                                    .size(11.0)
-                                                                    .color(pal.text_secondary),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                        ui.horizontal(|ui| {
-                                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                                            ramp_quality_badge(
-                                                                ui,
-                                                                track.quality,
-                                                                &pal,
-                                                                true,
-                                                            );
-                                                            ui.label(
-                                                                egui::RichText::new(
-                                                                    &track.tech_spec_short,
-                                                                )
-                                                                .monospace()
-                                                                .size(10.0)
-                                                                .color(pal.text_muted),
-                                                            );
-                                                        });
-                                                    } else {
-                                                        ui.add_space(10.0);
-                                                        ui.label(
-                                                            egui::RichText::new("RAMP")
+                                                    ui.set_max_width(title_max);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&track.judul)
                                                                 .strong()
-                                                                .size(13.5)
+                                                                .size(13.0)
                                                                 .color(pal.text_primary),
-                                                        );
-                                                        ui.label(
-                                                            egui::RichText::new(
-                                                                "Belum ada lagu diputar",
-                                                            )
-                                                            .size(11.5)
-                                                            .color(pal.text_muted),
-                                                        );
-                                                    }
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&track.judul);
                                                 },
                                             );
-                                        },
-                                    );
+                                            if ramp_heart_button(ui, is_fav, 20.0, &pal).clicked() {
+                                                self.toggle_favorite_path(track.path.clone());
+                                            }
+                                            if ramp_add_playlist_button(
+                                                ui,
+                                                20.0,
+                                                self.accent,
+                                                &pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.add_to_playlist_track = self.index_aktif;
+                                            }
+                                        });
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&track.artis)
+                                                    .size(11.0)
+                                                    .color(pal.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ramp_quality_badge(ui, track.quality, &pal, true);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&track.tech_spec_short)
+                                                        .monospace()
+                                                        .size(10.0)
+                                                        .color(pal.text_muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    } else {
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            egui::RichText::new("RAMP")
+                                                .strong()
+                                                .size(13.5)
+                                                .color(pal.text_primary),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new("Belum ada lagu diputar")
+                                                .size(11.5)
+                                                .color(pal.text_muted),
+                                        );
+                                    }
+                                }
+                            }
 
-                                    // KOLOM TENGAH: Tombol Transport & Seek Bar Presisi Tengah
-                                    ui.allocate_ui(egui::vec2(center_w, 64.0), |ui| {
-                                        ui.set_min_width(center_w);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.allocate_ui(egui::vec2(center_w, 38.0), |ui| {
-                                                ui.horizontal_centered(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 0.0;
+                            // KOLOM TENGAH: Tombol Transport & Seek Bar Presisi Tengah (Fixed Rect + Clip)
+                            let mut center_child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(center_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            );
+                            center_child.set_clip_rect(center_rect.intersect(ui.clip_rect()));
+                            {
+                                let ui = &mut center_child;
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.allocate_ui(egui::vec2(center_w, 38.0), |ui| {
+                                    ui.horizontal_centered(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
                                                     let group_w = 30.0
                                                         + 10.0
                                                         + 30.0
@@ -11056,16 +11060,18 @@ impl eframe::App for RampApp {
                                                     });
                                                 });
                                             });
-                                        });
-                                    });
+                            }
 
-                                    // KOLOM KANAN: Sleep Timer + EQ + Mini Player + Queue Toggle + Kontrol Volume 120-Step
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(right_w, 64.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.set_min_width(right_w);
-                                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // KOLOM KANAN: Sleep Timer + EQ + Mini Player + Queue Toggle + Kontrol Volume 120-Step (Fixed Rect + Clip)
+                            let mut right_child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(right_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            right_child.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+                            {
+                                let ui = &mut right_child;
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                             let controls_w = 30.0
                                                 + 6.0
                                                 + 30.0
@@ -11236,10 +11242,7 @@ impl eframe::App for RampApp {
                                             if vol_ev.finished {
                                                 self.simpan_config();
                                             }
-                                        },
-                                    );
-                                },
-                            );
+                            }
                         });
                 paint_glass_specular_top(ui.painter(), dock_resp.response.rect, PANEL_RADIUS, &pal);
             });
@@ -11401,93 +11404,6 @@ impl eframe::App for RampApp {
                                                     self.cache_dirty = true;
                                                 }
                                             }
-                                        }
-
-                                        ui.add_space(SPACE_SM);
-                                        ui.separator();
-                                        ui.add_space(SPACE_SM);
-
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("PUSTAKA")
-                                                    .strong()
-                                                    .size(10.0)
-                                                    .color(pal.text_muted),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new("+ Folder")
-                                                                    .size(10.5)
-                                                                    .color(acc_txt),
-                                                            )
-                                                            .fill(self.accent.soft_bg(pal.mode))
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0_f32,
-                                                                self.accent.border_tint(pal.mode),
-                                                            ))
-                                                            .rounding(egui::Rounding::same(10.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        if let Some(folder) = FileDialog::new()
-                                                            .set_title("Tambah Folder Musik")
-                                                            .pick_folder()
-                                                        {
-                                                            self.tambah_folder(ctx, folder);
-                                                        }
-                                                    }
-
-                                                    let is_scanning = self.scan_rx.is_some();
-                                                    if ui
-                                                        .add_enabled(
-                                                            !is_scanning
-                                                                && !self.daftar_folder.is_empty(),
-                                                            egui::Button::new(
-                                                                egui::RichText::new(if is_scanning {
-                                                                    "..."
-                                                                } else {
-                                                                    "↻"
-                                                                })
-                                                                .size(11.0)
-                                                                .strong()
-                                                                .color(pal.text_secondary),
-                                                            )
-                                                            .fill(pal.glass_card)
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0_f32,
-                                                                pal.glass_border,
-                                                            ))
-                                                            .rounding(egui::Rounding::same(10.0)),
-                                                        )
-                                                        .on_hover_text(
-                                                            "Pindai ulang folder pustaka (hanya file baru/berubah)",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.mulai_scan_async(ctx);
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(SPACE_XS);
-
-                                        if ramp_sidebar_item(
-                                            ui,
-                                            SidebarIcon::Settings,
-                                            "Kelola Folder",
-                                            Some(self.daftar_folder.len()),
-                                            self.buka_kelola_folder,
-                                            self.accent,
-                                            &pal,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.buka_kelola_folder = !self.buka_kelola_folder;
                                         }
 
                                         if self.scan_rx.is_some() {
@@ -11858,11 +11774,29 @@ impl eframe::App for RampApp {
                                     ui.add_space(SPACE_XS);
                                     ui.label(
                                         egui::RichText::new(
-                                            "Klik '+ Folder' di sidebar kiri atau Drag & Drop folder/file audio ke sini.",
+                                            "Buka Pengaturan → Pustaka & Scan untuk menambah folder, atau Drag & Drop folder/file audio ke sini.",
                                         )
                                         .size(13.0)
                                         .color(pal.text_secondary),
                                     );
+                                    ui.add_space(SPACE_MD);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Buka Pengaturan Pustaka")
+                                                    .strong()
+                                                    .size(12.5)
+                                                    .color(pal.text_on_accent),
+                                            )
+                                            .fill(acc_fill)
+                                            .rounding(egui::Rounding::same(14.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.tab_aktif = NavTab::Pengaturan;
+                                        self.settings_cat = 2;
+                                        self.view_transition = 0.0;
+                                    }
                                 }
                             });
                         });
