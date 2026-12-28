@@ -1,3 +1,4 @@
+use crate::i18n::{AppLanguage, tr};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -103,11 +104,11 @@ impl ReplayGainMode {
         ReplayGainMode::Album,
     ];
 
-    pub fn label(&self) -> &'static str {
+    pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
-            ReplayGainMode::Off => "Off",
-            ReplayGainMode::Track => "Track",
-            ReplayGainMode::Album => "Album",
+            ReplayGainMode::Off => tr(lang, "Mati", "Off"),
+            ReplayGainMode::Track => tr(lang, "Per Lagu", "Track"),
+            ReplayGainMode::Album => tr(lang, "Per Album", "Album"),
         }
     }
 }

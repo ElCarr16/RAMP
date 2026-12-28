@@ -338,10 +338,10 @@ pub fn render_poweramp_tracks(
                                     .color(pal.text_secondary),
                                 );
                                 ui.add_space(4.0);
-                                if ramp_heart_button(ui, is_fav, 20.0, pal).clicked() {
+                                if ramp_heart_button(ui, is_fav, 20.0, pal, lang).clicked() {
                                     heart_clicked = true;
                                 }
-                                if ramp_add_playlist_button(ui, 20.0, accent, pal).clicked() {
+                                if ramp_add_playlist_button(ui, 20.0, accent, pal, lang).clicked() {
                                     add_pl_clicked = true;
                                 }
                             },
@@ -505,10 +505,10 @@ pub fn render_poweramp_tracks(
                         child.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                if ramp_heart_button(ui, is_fav, 24.0, pal).clicked() {
+                                if ramp_heart_button(ui, is_fav, 24.0, pal, lang).clicked() {
                                     heart_clicked = true;
                                 }
-                                if ramp_add_playlist_button(ui, 24.0, accent, pal).clicked() {
+                                if ramp_add_playlist_button(ui, 24.0, accent, pal, lang).clicked() {
                                     add_pl_clicked = true;
                                 }
                             },
@@ -713,7 +713,7 @@ pub fn render_poweramp_tracks(
                                             .truncate(),
                                         );
                                     });
-                                    if is_large && ramp_heart_button(ui, is_fav, 20.0, pal).clicked()
+                                    if is_large && ramp_heart_button(ui, is_fav, 20.0, pal, lang).clicked()
                                     {
                                         heart_clicked = true;
                                     }
@@ -1196,6 +1196,7 @@ pub fn paint_zoom_toast(
     toast_alpha: f32,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) {
     let a = toast_alpha.clamp(0.0, 1.0);
     if a <= 0.01 {
@@ -1229,7 +1230,7 @@ pub fn paint_zoom_toast(
     painter.text(
         egui::pos2(toast_rect.center().x, toast_rect.top() + 15.0),
         egui::Align2::CENTER_CENTER,
-        format!("Tampilan: {}", mode.label()),
+        format!("{}: {}", tr(lang, "Tampilan", "View"), mode.label_lang(lang)),
         egui::FontId::proportional(12.0),
         txt_col,
     );

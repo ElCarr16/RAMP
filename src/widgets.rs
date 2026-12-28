@@ -1,5 +1,6 @@
 use crate::audio::SPECTRUM_BANDS;
 use crate::dsp::{DspConfig, EQ_BANDS, EQ_FREQS, EQ_MAX_DB, EQ_MIN_DB};
+use crate::i18n::{AppLanguage, tr};
 use crate::models::{
     format_durasi, volume_to_steps, ListViewMode, QualityTier, RepeatMode, MAX_VOLUME_STEPS,
 };
@@ -156,6 +157,7 @@ pub fn ramp_view_mode_control(
     current: ListViewMode,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> Option<ListViewMode> {
     let mut next_mode = None;
     let can_out = current.index() > 0;
@@ -184,7 +186,11 @@ pub fn ramp_view_mode_control(
                     if can_out { pal.text_primary } else { pal.text_muted },
                 );
                 if resp_out
-                    .on_hover_text("Perkecil / Lebih Padat (Ctrl+Scroll Bawah / Ctrl+-)")
+                    .on_hover_text(tr(
+                        lang,
+                        "Perkecil / Lebih Padat (Ctrl+Scroll Bawah / Ctrl+-)",
+                        "Zoom Out / More Compact (Ctrl+Scroll Down / Ctrl+-)",
+                    ))
                     .clicked()
                     && can_out
                 {
@@ -204,7 +210,7 @@ pub fn ramp_view_mode_control(
                 ui.painter().text(
                     r_lbl.center(),
                     egui::Align2::CENTER_CENTER,
-                    current.label(),
+                    current.label_lang(lang),
                     egui::FontId::proportional(11.0),
                     if resp_lbl.hovered() {
                         accent.text_accent(pal.mode)
@@ -213,7 +219,11 @@ pub fn ramp_view_mode_control(
                     },
                 );
                 if resp_lbl
-                    .on_hover_text("Klik untuk ganti tampilan • atau Ctrl + Scroll di daftar")
+                    .on_hover_text(tr(
+                        lang,
+                        "Klik untuk ganti tampilan • atau Ctrl + Scroll di daftar",
+                        "Click to switch view • or Ctrl + Scroll on list",
+                    ))
                     .clicked()
                 {
                     let next_i = (current.index() + 1) % ListViewMode::ALL.len();
@@ -234,7 +244,11 @@ pub fn ramp_view_mode_control(
                     if can_in { pal.text_primary } else { pal.text_muted },
                 );
                 if resp_in
-                    .on_hover_text("Perbesar / Tampilkan Cover (Ctrl+Scroll Atas / Ctrl+=)")
+                    .on_hover_text(tr(
+                        lang,
+                        "Perbesar / Tampilkan Cover (Ctrl+Scroll Atas / Ctrl+=)",
+                        "Zoom In / Show Covers (Ctrl+Scroll Up / Ctrl+=)",
+                    ))
                     .clicked()
                     && can_in
                 {
@@ -866,6 +880,7 @@ pub fn ramp_shuffle_button(
     active: bool,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -930,7 +945,11 @@ pub fn ramp_shuffle_button(
     if active {
         p.circle_filled(egui::pos2(c.x, rect.bottom() - 2.5), 1.8, acc);
     }
-    resp.on_hover_text(if active { "Shuffle: Aktif" } else { "Shuffle: Mati" })
+    resp.on_hover_text(if active {
+        tr(lang, "Shuffle: Aktif", "Shuffle: On")
+    } else {
+        tr(lang, "Shuffle: Mati", "Shuffle: Off")
+    })
 }
 
 /// Tombol Repeat vektor (Off / All / One)
@@ -939,6 +958,7 @@ pub fn ramp_repeat_button(
     mode: RepeatMode,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -989,9 +1009,9 @@ pub fn ramp_repeat_button(
     }
 
     let tip = match mode {
-        RepeatMode::Off => "Repeat: Mati",
-        RepeatMode::All => "Repeat: Semua Lagu",
-        RepeatMode::One => "Repeat: Ulangi Satu Lagu",
+        RepeatMode::Off => tr(lang, "Repeat: Mati", "Repeat: Off"),
+        RepeatMode::All => tr(lang, "Repeat: Semua Lagu", "Repeat: All"),
+        RepeatMode::One => tr(lang, "Repeat: Ulangi Satu Lagu", "Repeat: One"),
     };
     resp.on_hover_text(tip)
 }
@@ -1002,6 +1022,7 @@ pub fn ramp_add_playlist_button(
     size: f32,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let c = rect.center();
@@ -1018,7 +1039,7 @@ pub fn ramp_add_playlist_button(
     let st = egui::Stroke::new(1.6_f32, col);
     p.line_segment([egui::pos2(c.x - s, c.y), egui::pos2(c.x + s, c.y)], st);
     p.line_segment([egui::pos2(c.x, c.y - s), egui::pos2(c.x, c.y + s)], st);
-    resp.on_hover_text("Tambahkan ke Playlist")
+    resp.on_hover_text(tr(lang, "Tambahkan ke Playlist", "Add to Playlist"))
 }
 
 /// Tombol Hati Favorit vektor
@@ -1027,6 +1048,7 @@ pub fn ramp_heart_button(
     is_fav: bool,
     size: f32,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let c = rect.center();
@@ -1069,9 +1091,9 @@ pub fn ramp_heart_button(
     }
 
     resp.on_hover_text(if is_fav {
-        "Hapus dari Favorit (F)"
+        tr(lang, "Hapus dari Favorit (F)", "Remove from Favorites (F)")
     } else {
-        "Tambah ke Favorit (F)"
+        tr(lang, "Tambah ke Favorit (F)", "Add to Favorites (F)")
     })
 }
 
@@ -1081,6 +1103,7 @@ pub fn ramp_queue_button(
     open: bool,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -1115,7 +1138,7 @@ pub fn ramp_queue_button(
             st,
         );
     }
-    resp.on_hover_text("Antrean Putar (Q)")
+    resp.on_hover_text(tr(lang, "Antrean Putar (Q)", "Play Queue (Q)"))
 }
 
 /// Kontrol Volume Presisi 120-Step bergaya glass
@@ -1131,6 +1154,7 @@ pub fn ramp_volume_control(
     muted: bool,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> VolumeInteraction {
     let mut out = VolumeInteraction {
         changed: false,
@@ -1216,7 +1240,11 @@ pub fn ramp_volume_control(
                 out.finished = true;
             }
         }
-        dial_resp.on_hover_text("Klik: Mute/Unmute (M) • Scroll: Atur Volume");
+        dial_resp.on_hover_text(tr(
+            lang,
+            "Klik: Mute/Unmute (M) • Scroll: Atur Volume",
+            "Click: Mute/Unmute (M) • Scroll: Volume",
+        ));
 
         let mut slider_val = display_vol;
         let sl = ramp_seek_bar(ui, &mut slider_val, 0.0, 1.5, 86.0, true, accent, pal);
@@ -2048,6 +2076,7 @@ pub fn ramp_eq_button(
     eq_enabled: bool,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -2107,9 +2136,17 @@ pub fn ramp_eq_button(
     }
 
     resp.on_hover_text(if eq_enabled {
-        "RAMP DSP & Equalizer 10-Band • AKTIF (E)"
+        tr(
+            lang,
+            "RAMP DSP & Equalizer 10-Band • AKTIF (E)",
+            "RAMP DSP & 10-Band Equalizer • ACTIVE (E)",
+        )
     } else {
-        "RAMP DSP & Equalizer 10-Band (E)"
+        tr(
+            lang,
+            "RAMP DSP & Equalizer 10-Band (E)",
+            "RAMP DSP & 10-Band Equalizer (E)",
+        )
     })
 }
 
@@ -2119,6 +2156,7 @@ pub fn ramp_mini_player_button(
     is_mini: bool,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -2169,9 +2207,17 @@ pub fn ramp_mini_player_button(
     }
 
     resp.on_hover_text(if is_mini {
-        "Kembali ke Jendela Penuh (Ctrl+M)"
+        tr(
+            lang,
+            "Kembali ke Jendela Penuh (Ctrl+M)",
+            "Restore Full Window (Ctrl+M)",
+        )
     } else {
-        "Mode Mini Player Kompak (Ctrl+M)"
+        tr(
+            lang,
+            "Mode Mini Player Kompak (Ctrl+M)",
+            "Mini Player Mode (Ctrl+M)",
+        )
     })
 }
 
@@ -2456,6 +2502,7 @@ pub fn ramp_sleep_timer_button(
     remaining_label: Option<&str>,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     let c = rect.center();
@@ -2504,8 +2551,20 @@ pub fn ramp_sleep_timer_button(
     }
 
     let tip = match remaining_label {
-        Some(rem) => format!("Sleep Timer Aktif ({}) — klik untuk atur/matikan", rem),
-        None => "Sleep Timer (15/30/45/60m atau Akhir Lagu)".to_string(),
+        Some(rem) => match lang {
+            AppLanguage::Indonesian => {
+                format!("Sleep Timer Aktif ({}) — klik untuk atur/matikan", rem)
+            }
+            AppLanguage::English => {
+                format!("Sleep Timer Active ({}) — click to adjust/cancel", rem)
+            }
+        },
+        None => tr(
+            lang,
+            "Sleep Timer (15/30/45/60m atau Akhir Lagu)",
+            "Sleep Timer (15/30/45/60m or End of Track)",
+        )
+        .to_string(),
     };
     resp.on_hover_text(tip)
 }
@@ -2517,6 +2576,7 @@ pub fn ramp_ab_loop_button(
     b: Option<f32>,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> egui::Response {
     let active = a.is_some();
     let looping = a.is_some() && b.is_some();
@@ -2550,8 +2610,88 @@ pub fn ramp_ab_loop_button(
             .min_size(egui::vec2(32.0, 26.0)),
     )
     .on_hover_text(match (a, b) {
-        (None, _) => "A-B Loop: Klik untuk tandai titik A",
-        (Some(_), None) => "A-B Loop: Klik lagi untuk tandai titik B",
-        (Some(_), Some(_)) => "A-B Loop AKTIF: Klik untuk matikan",
+        (None, _) => tr(
+            lang,
+            "A-B Loop: Klik untuk tandai titik A",
+            "A-B Loop: Click to mark point A",
+        ),
+        (Some(_), None) => tr(
+            lang,
+            "A-B Loop: Klik lagi untuk tandai titik B",
+            "A-B Loop: Click again to mark point B",
+        ),
+        (Some(_), Some(_)) => tr(
+            lang,
+            "A-B Loop AKTIF: Klik untuk matikan",
+            "A-B Loop ACTIVE: Click to disable",
+        ),
+    })
+}
+
+/// Tombol Toggle Mode Layar Penuh / Fullscreen (F11)
+pub fn ramp_fullscreen_button(
+    ui: &mut egui::Ui,
+    is_fullscreen: bool,
+    accent: AccentTheme,
+    pal: &ThemePalette,
+    lang: AppLanguage,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let p = ui.painter();
+
+    let bg = if is_fullscreen {
+        accent.soft_bg(pal.mode)
+    } else if resp.hovered() {
+        pal.glass_card_hover
+    } else {
+        pal.glass_card
+    };
+    let border = if is_fullscreen {
+        accent.border_tint(pal.mode)
+    } else if resp.hovered() {
+        pal.glass_border_strong
+    } else {
+        pal.glass_border
+    };
+    let col = if is_fullscreen {
+        accent.text_accent(pal.mode)
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+
+    p.rect(
+        rect,
+        egui::Rounding::same(9.0),
+        bg,
+        egui::Stroke::new(1.0_f32, border),
+    );
+
+    let c = rect.center();
+    let d = 6.2_f32;
+    let arm = 3.8_f32;
+    let st = egui::Stroke::new(1.6_f32, col);
+    for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        if !is_fullscreen {
+            // 4 sudut mengarah keluar (Enter Fullscreen)
+            let corner = egui::pos2(c.x + sx * d, c.y + sy * d);
+            p.line_segment([corner, egui::pos2(corner.x - sx * arm, corner.y)], st);
+            p.line_segment([corner, egui::pos2(corner.x, corner.y - sy * arm)], st);
+        } else {
+            // 4 sudut mengarah masuk (Exit Fullscreen)
+            let corner = egui::pos2(c.x + sx * (d - 3.0), c.y + sy * (d - 3.0));
+            p.line_segment([corner, egui::pos2(corner.x + sx * arm, corner.y)], st);
+            p.line_segment([corner, egui::pos2(corner.x, corner.y + sy * arm)], st);
+        }
+    }
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(if is_fullscreen {
+        tr(lang, "Keluar Layar Penuh (F11)", "Exit Fullscreen (F11)")
+    } else {
+        tr(lang, "Layar Penuh (F11)", "Fullscreen (F11)")
     })
 }

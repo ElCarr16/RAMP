@@ -90,12 +90,12 @@ impl Default for NowPlayingMode {
 }
 
 impl NowPlayingMode {
-    pub fn label(&self) -> &'static str {
+    pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
             NowPlayingMode::Cover => "Cover",
             NowPlayingMode::Vinyl => "Vinyl",
             NowPlayingMode::VuMeter => "VU Meter",
-            NowPlayingMode::Lyrics => "Lirik & Info",
+            NowPlayingMode::Lyrics => tr(lang, "Lirik & Info", "Lyrics & Info"),
         }
     }
 
@@ -126,10 +126,6 @@ impl Default for SortBy {
 }
 
 impl SortBy {
-    pub fn label(&self) -> &'static str {
-        self.label_lang(AppLanguage::Indonesian)
-    }
-
     pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
             SortBy::Judul => tr(lang, "Judul", "Title"),
@@ -177,10 +173,6 @@ impl PlaylistSortBy {
         PlaylistSortBy::CreatedAt,
         PlaylistSortBy::TrackCount,
     ];
-
-    pub fn label(&self) -> &'static str {
-        self.label_lang(AppLanguage::Indonesian)
-    }
 
     pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
         match self {
@@ -248,10 +240,6 @@ impl ListViewMode {
 
     pub fn zoom_out(&self) -> Self {
         Self::from_index(self.index().saturating_sub(1))
-    }
-
-    pub fn label(&self) -> &'static str {
-        self.label_lang(AppLanguage::Indonesian)
     }
 
     pub fn label_lang(&self, lang: AppLanguage) -> &'static str {
