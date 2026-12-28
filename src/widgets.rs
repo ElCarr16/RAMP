@@ -1346,7 +1346,7 @@ pub fn ramp_sidebar_item(
     pal: &ThemePalette,
 ) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.5), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
     let p = ui.painter();
     let acc_txt = accent.text_accent(pal.mode);
 
@@ -1489,8 +1489,13 @@ pub fn ramp_sidebar_item(
             }
         }
         SidebarIcon::Settings => {
-            p.circle_stroke(ic, 4.5, st);
-            p.circle_filled(ic, 1.8, fg);
+            p.circle_stroke(ic, 3.2, st);
+            for i in 0..8 {
+                let ang = i as f32 * std::f32::consts::TAU / 8.0;
+                let p1 = ic + egui::vec2(ang.cos(), ang.sin()) * 4.2;
+                let p2 = ic + egui::vec2(ang.cos(), ang.sin()) * 6.2;
+                p.line_segment([p1, p2], egui::Stroke::new(1.8_f32, fg));
+            }
         }
     }
 

@@ -199,6 +199,11 @@ pub struct RampApp {
     scroll_to_row: Option<usize>,
     hires_total: usize,
     sq_total: usize,
+    stats_cache_dirty: bool,
+    cached_stats_size_gb: f64,
+    cached_stats_tiers: [usize; 4],
+    cached_top_tracks: Vec<(usize, u32)>,
+    cached_top_artists: Vec<(String, u32)>,
 
     // State animasi VU Meter, Spectrum, Vinyl, dan gelombang One UI
     vu_left: f32,
@@ -225,8 +230,13 @@ impl RampApp {
         }
 
         let available_output_devices = Self::enumerate_output_devices();
-        let (_stream, stream_handle) =
+        let ((_stream, stream_handle), used_cfg_dev) =
             Self::open_output_stream_for(cfg.audio_output_device.as_deref());
+        let active_output_device = if used_cfg_dev {
+            cfg.audio_output_device
+        } else {
+            None
+        };
         let sink = Sink::try_new(&stream_handle).expect("Gagal membuat audio sink");
         let meter = AudioMeter::new();
         let os_media = OsMediaControls::new(cc, ctx);
@@ -362,7 +372,7 @@ impl RampApp {
             add_to_playlist_track: None,
             tag_editor: None,
             notice_toast: None,
-            audio_output_device: cfg.audio_output_device,
+            audio_output_device: active_output_device,
             available_output_devices,
             enable_bg_blur: cfg.enable_bg_blur,
             enable_seek_wave: cfg.enable_seek_wave,
@@ -388,6 +398,11 @@ impl RampApp {
             scroll_to_row: None,
             hires_total: 0,
             sq_total: 0,
+            stats_cache_dirty: true,
+            cached_stats_size_gb: 0.0,
+            cached_stats_tiers: [0; 4],
+            cached_top_tracks: Vec::new(),
+            cached_top_artists: Vec::new(),
             vu_left: 0.0,
             vu_right: 0.0,
             spec_smooth: [0.0; SPECTRUM_BANDS],
@@ -476,7 +491,7 @@ impl RampApp {
 
     fn open_output_stream_for(
         device_name: Option<&str>,
-    ) -> (OutputStream, rodio::OutputStreamHandle) {
+    ) -> ((OutputStream, rodio::OutputStreamHandle), bool) {
         use rodio::cpal::traits::{DeviceTrait, HostTrait};
         if let Some(target) = device_name {
             let host = rodio::cpal::default_host();
@@ -484,13 +499,20 @@ impl RampApp {
                 for d in devs {
                     if d.name().ok().as_deref() == Some(target) {
                         if let Ok(pair) = OutputStream::try_from_device(&d) {
-                            return pair;
+                            return (pair, true);
                         }
                     }
                 }
             }
+            return (
+                OutputStream::try_default().expect("Gagal mengakses perangkat audio"),
+                false,
+            );
         }
-        OutputStream::try_default().expect("Gagal mengakses perangkat audio")
+        (
+            OutputStream::try_default().expect("Gagal mengakses perangkat audio"),
+            true,
+        )
     }
 
     fn switch_audio_output_device(
@@ -504,13 +526,14 @@ impl RampApp {
         let cur_pos = self.sink.get_pos();
 
         self.sink.stop();
-        let (new_stream, new_handle) = Self::open_output_stream_for(device_name.as_deref());
+        let ((new_stream, new_handle), matched) =
+            Self::open_output_stream_for(device_name.as_deref());
         if let Ok(new_sink) = Sink::try_new(&new_handle) {
             self._stream = new_stream;
             self.sink = new_sink;
             self.apply_effective_volume();
             self.sink.set_speed(self.playback_speed);
-            self.audio_output_device = device_name.clone();
+            self.audio_output_device = if matched { device_name.clone() } else { None };
             self.simpan_config();
 
             if let Some(idx) = was_active {
@@ -522,8 +545,15 @@ impl RampApp {
                     self.sink.pause();
                 }
             }
-            let label = device_name.unwrap_or_else(|| "Default Sistem".to_string());
-            self.show_notice(format!("Output audio dialihkan ke: {}", label), now);
+            if matched {
+                let label = device_name.unwrap_or_else(|| "Default Sistem".to_string());
+                self.show_notice(format!("Output audio dialihkan ke: {}", label), now);
+            } else {
+                self.show_notice(
+                    "Perangkat tidak tersedia — kembali ke Default Sistem.".to_string(),
+                    now,
+                );
+            }
         } else {
             self.show_notice("Gagal membuka perangkat output audio tersebut.".to_string(), now);
         }
@@ -842,6 +872,7 @@ impl RampApp {
         self.playlist = tracks;
         self.terapkan_sortir();
         self.hitung_statistik_kualitas();
+        self.stats_cache_dirty = true;
 
         if save_cache {
             save_library_cache_async(
@@ -3414,8 +3445,12 @@ impl RampApp {
                 self.meter.reset();
                 self.apply_effective_volume();
                 self.sink.set_speed(self.playback_speed);
-                let metered =
-                    MeterSource::new(source, self.meter.clone(), self.dsp_handle.clone());
+                let metered = MeterSource::new_with_fade(
+                    source,
+                    self.meter.clone(),
+                    self.dsp_handle.clone(),
+                    self.micro_fade_in,
+                );
                 self.sink.append(metered);
                 self.sink.play();
 
@@ -3428,7 +3463,10 @@ impl RampApp {
                     self.queue_pos = Some(pos);
                 }
                 self.sync_replay_gain_for_active();
-                *self.play_counts.entry(track.path.clone()).or_insert(0) += 1;
+                if record_history {
+                    *self.play_counts.entry(track.path.clone()).or_insert(0) += 1;
+                    self.stats_cache_dirty = true;
+                }
 
                 // Cover art, ambient blur, warna dominan, & lirik dimuat penuh di background thread (0-stall UI)
                 self.lrc_rx = None;
@@ -7953,6 +7991,7 @@ impl RampApp {
                     }
                     self.cache_dirty = true;
                     self.playlist_cache_dirty = true;
+                    self.stats_cache_dirty = true;
                     save_library_cache_async(
                         library_cache_path(),
                         self.daftar_folder.clone(),
@@ -8066,7 +8105,7 @@ impl RampApp {
 
                     egui::ScrollArea::vertical()
                         .id_salt("ramp_lyrics_picker_scroll")
-                        .max_height(320.0)
+                        .max_height((ui.available_height() - 6.0).max(120.0))
                         .show(ui, |ui| {
                             for (i, c) in self.lyrics_candidates.iter().enumerate() {
                                 let synced = c.is_synced();
@@ -8082,55 +8121,71 @@ impl RampApp {
                                     .rounding(egui::Rounding::same(10.0))
                                     .inner_margin(egui::Margin::same(10.0))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            egui::Frame::none()
-                                                .fill(if synced { pal.hires_gold_bg } else { pal.glass_pill })
-                                                .rounding(egui::Rounding::same(6.0))
-                                                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(if synced { "SYNCED LRC" } else { "TEKS" })
-                                                            .strong()
-                                                            .size(9.5)
-                                                            .color(if synced { pal.hires_gold } else { pal.text_muted }),
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                let badge_w = if synced { 74.0 } else { 42.0 };
+                                                let btn_w = 122.0;
+                                                let title_w = (ui.available_width() - badge_w - btn_w - 16.0).max(80.0);
+                                                egui::Frame::none()
+                                                    .fill(if synced { pal.hires_gold_bg } else { pal.glass_pill })
+                                                    .rounding(egui::Rounding::same(6.0))
+                                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(if synced { "SYNCED LRC" } else { "TEKS" })
+                                                                .strong()
+                                                                .size(9.5)
+                                                                .color(if synced { pal.hires_gold } else { pal.text_muted }),
+                                                        );
+                                                    });
+                                                ui.allocate_ui(egui::vec2(title_w, 18.0), |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(format!("{} — {}", c.track_name, c.artist_name))
+                                                                .strong()
+                                                                .size(12.5)
+                                                                .color(pal.text_primary),
+                                                        )
+                                                        .truncate(),
                                                     );
                                                 });
-                                            ui.label(
-                                                egui::RichText::new(format!("{} — {}", c.track_name, c.artist_name))
-                                                    .strong()
-                                                    .size(12.5)
-                                                    .color(pal.text_primary),
-                                            );
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            egui::RichText::new("Pilih & Tanamkan")
-                                                                .strong()
-                                                                .size(11.0)
-                                                                .color(pal.text_on_accent),
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("Pilih & Tanamkan")
+                                                                    .strong()
+                                                                    .size(11.0)
+                                                                    .color(pal.text_on_accent),
+                                                            )
+                                                            .fill(acc_fill)
+                                                            .rounding(egui::Rounding::same(9.0)),
                                                         )
-                                                        .fill(acc_fill)
-                                                        .rounding(egui::Rounding::same(9.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    chosen_idx = Some(i);
-                                                }
+                                                        .clicked()
+                                                    {
+                                                        chosen_idx = Some(i);
+                                                    }
+                                                });
                                             });
-                                        });
-                                        ui.label(
-                                            egui::RichText::new(format!("{} • {}", c.album_name, dur_s))
-                                                .size(10.5)
-                                                .color(acc_txt),
-                                        );
-                                        if !preview.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new(preview)
-                                                    .size(10.5)
-                                                    .color(pal.text_secondary),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("{} • {}", c.album_name, dur_s))
+                                                        .size(10.5)
+                                                        .color(acc_txt),
+                                                )
+                                                .truncate(),
                                             );
-                                        }
+                                            if !preview.is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(preview)
+                                                            .size(10.5)
+                                                            .color(pal.text_secondary),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        });
                                     });
                                 ui.add_space(5.0);
                             }
@@ -8185,7 +8240,54 @@ impl RampApp {
         self.lyrics_picker_open = open;
     }
 
+    fn rebuild_stats_cache_if_needed(&mut self) {
+        if !self.stats_cache_dirty {
+            return;
+        }
+        self.stats_cache_dirty = false;
+
+        let mut total_bytes: u64 = 0;
+        let mut tiers = [0usize; 4]; // [HiRes, Lossless, HighQuality, Standard]
+        let mut track_plays: Vec<(usize, u32)> = Vec::new();
+        let mut artist_plays: HashMap<String, u32> = HashMap::new();
+
+        for (i, t) in self.playlist.iter().enumerate() {
+            total_bytes += t.file_size;
+            match t.quality {
+                QualityTier::HiRes => tiers[0] += 1,
+                QualityTier::Lossless => tiers[1] += 1,
+                QualityTier::HighQuality => tiers[2] += 1,
+                QualityTier::Standard => tiers[3] += 1,
+            }
+            if let Some(&c) = self.play_counts.get(&t.path) {
+                if c > 0 {
+                    track_plays.push((i, c));
+                    *artist_plays.entry(t.artis.clone()).or_insert(0) += c;
+                }
+            }
+        }
+
+        if track_plays.len() > 15 {
+            track_plays.select_nth_unstable_by(14, |a, b| b.1.cmp(&a.1));
+            track_plays.truncate(15);
+        }
+        track_plays.sort_by(|a, b| b.1.cmp(&a.1));
+
+        let mut top_artists: Vec<(String, u32)> = artist_plays.into_iter().collect();
+        if top_artists.len() > 15 {
+            top_artists.select_nth_unstable_by(14, |a, b| b.1.cmp(&a.1));
+            top_artists.truncate(15);
+        }
+        top_artists.sort_by(|a, b| b.1.cmp(&a.1));
+
+        self.cached_stats_size_gb = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        self.cached_stats_tiers = tiers;
+        self.cached_top_tracks = track_plays;
+        self.cached_top_artists = top_artists;
+    }
+
     fn render_statistics_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &ThemePalette) {
+        self.rebuild_stats_cache_if_needed();
         let acc = self.accent.fill_accent(pal.mode);
         let acc_txt = self.accent.text_accent(pal.mode);
 
@@ -8203,278 +8305,429 @@ impl RampApp {
         let total_plays: u32 = self.play_counts.values().sum();
         let hours = self.total_listening_secs / 3600;
         let mins = (self.total_listening_secs % 3600) / 60;
-        let total_size_gb: f64 = self.playlist.iter().map(|t| t.file_size as f64).sum::<f64>()
-            / (1024.0 * 1024.0 * 1024.0);
+        let total_size_gb = self.cached_stats_size_gb;
+        let [hires_cnt, sq_cnt, hq_cnt, std_cnt] = self.cached_stats_tiers;
 
-        let mut hires_cnt = 0usize;
-        let mut sq_cnt = 0usize;
-        let mut hq_cnt = 0usize;
-        let mut std_cnt = 0usize;
-        for t in &self.playlist {
-            match t.quality {
-                QualityTier::HiRes => hires_cnt += 1,
-                QualityTier::Lossless => sq_cnt += 1,
-                QualityTier::HighQuality => hq_cnt += 1,
-                QualityTier::Standard => std_cnt += 1,
-            }
-        }
+        // === 1. EMPAT KARTU RINGKASAN BENTO (STRICT TOP-DOWN) ===
+        let avail_w = (ui.available_width() - 4.0).max(320.0);
+        let card_w = ((avail_w - SPACE_MD * 3.0) / 4.0).floor().max(110.0);
+        let card_h = 88.0;
+        let cards = [
+            ("TOTAL LAGU", format!("{}", total_tracks), format!("{:.2} GB", total_size_gb)),
+            (
+                "WAKTU MENDENGAR",
+                format!("{}j {}m", hours, mins),
+                format!("{} detik total", self.total_listening_secs),
+            ),
+            (
+                "TOTAL PEMUTARAN",
+                format!("{}", total_plays),
+                format!("{} lagu pernah diputar", self.play_counts.len()),
+            ),
+            (
+                "KOLEKSI HI-RES / SQ",
+                format!("{}", hires_cnt + sq_cnt),
+                format!("{} Hi-Res • {} SQ", hires_cnt, sq_cnt),
+            ),
+        ];
 
-        let avail_w = ui.available_width();
-        let card_w = ((avail_w - SPACE_MD * 3.0) / 4.0).max(140.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_MD;
-            let cards = [
-                ("TOTAL LAGU", format!("{}", total_tracks), format!("{:.2} GB", total_size_gb)),
-                ("WAKTU MENDENGAR", format!("{}j {}m", hours, mins), format!("{} detik total", self.total_listening_secs)),
-                ("TOTAL PEMUTARAN", format!("{}", total_plays), format!("{} lagu pernah diputar", self.play_counts.len())),
-                ("KOLEKSI HI-RES / SQ", format!("{}", hires_cnt + sq_cnt), format!("{} Hi-Res • {} SQ", hires_cnt, sq_cnt)),
-            ];
             for (lbl, val, sub) in cards {
-                egui::Frame::none()
-                    .fill(pal.glass_card)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
-                    .rounding(egui::Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_width((card_w - 28.0).max(100.0));
-                        ui.label(egui::RichText::new(lbl).strong().size(10.0).color(pal.text_muted));
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(val).strong().size(22.0).color(acc_txt));
-                        ui.add_space(2.0);
-                        ui.label(egui::RichText::new(sub).size(11.0).color(pal.text_secondary));
-                    });
+                let inner_w = (card_w - 28.0).max(80.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(card_w, card_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::Frame::none()
+                            .fill(pal.glass_card)
+                            .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                            .rounding(egui::Rounding::same(14.0))
+                            .inner_margin(egui::Margin::same(14.0))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(inner_w);
+                                    ui.set_min_height(card_h - 28.0);
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(lbl)
+                                                .strong()
+                                                .size(10.0)
+                                                .color(pal.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(val)
+                                                .strong()
+                                                .size(22.0)
+                                                .color(acc_txt),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(sub)
+                                                .size(11.0)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+                    },
+                );
             }
         });
 
         ui.add_space(SPACE_MD);
 
+        // === 2. BAR DISTRIBUSI KUALITAS AUDIO ===
+        let inner_bar_w = (avail_w - 28.0).max(160.0);
         egui::Frame::none()
             .fill(pal.glass_card)
             .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
             .rounding(egui::Rounding::same(14.0))
             .inner_margin(egui::Margin::same(14.0))
             .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new("DISTRIBUSI KUALITAS AUDIO")
-                        .strong()
-                        .size(10.5)
-                        .color(pal.text_muted),
-                );
-                ui.add_space(8.0);
-                let total_f = total_tracks.max(1) as f32;
-                let (bar_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 14.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(bar_rect, egui::Rounding::same(7.0), pal.glass_pill);
-                let segs = [
-                    (hires_cnt, pal.hires_gold, "Hi-Res"),
-                    (sq_cnt, pal.sq_teal, "SQ Lossless"),
-                    (hq_cnt, acc, "HQ"),
-                    (std_cnt, pal.text_muted, "Standard"),
-                ];
-                let mut x = bar_rect.min.x;
-                for (cnt, col, _) in segs {
-                    if cnt == 0 {
-                        continue;
-                    }
-                    let w = (cnt as f32 / total_f) * bar_rect.width();
-                    let r = egui::Rect::from_min_max(
-                        egui::pos2(x, bar_rect.min.y),
-                        egui::pos2((x + w).min(bar_rect.max.x), bar_rect.max.y),
+                ui.vertical(|ui| {
+                    ui.set_width(inner_bar_w);
+                    ui.label(
+                        egui::RichText::new("DISTRIBUSI KUALITAS AUDIO")
+                            .strong()
+                            .size(10.5)
+                            .color(pal.text_muted),
                     );
-                    ui.painter().rect_filled(r, egui::Rounding::same(4.0), col);
-                    x += w;
-                }
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    for (cnt, col, name) in segs {
-                        ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.5, col);
-                            ui.label(
-                                egui::RichText::new(format!("{}: {} ({:.0}%)", name, cnt, cnt as f32 / total_f * 100.0))
+                    ui.add_space(8.0);
+                    let total_f = total_tracks.max(1) as f32;
+                    let (bar_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(inner_bar_w, 14.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(bar_rect, egui::Rounding::same(7.0), pal.glass_pill);
+                    let segs = [
+                        (hires_cnt, pal.hires_gold, "Hi-Res"),
+                        (sq_cnt, pal.sq_teal, "SQ Lossless"),
+                        (hq_cnt, acc, "HQ"),
+                        (std_cnt, pal.text_muted, "Standard"),
+                    ];
+                    let mut x = bar_rect.min.x;
+                    for (cnt, col, _) in segs {
+                        if cnt == 0 {
+                            continue;
+                        }
+                        let w = (cnt as f32 / total_f) * bar_rect.width();
+                        let r = egui::Rect::from_min_max(
+                            egui::pos2(x, bar_rect.min.y),
+                            egui::pos2((x + w).min(bar_rect.max.x), bar_rect.max.y),
+                        );
+                        ui.painter().rect_filled(r, egui::Rounding::same(4.0), col);
+                        x += w;
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for (cnt, col, name) in segs {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 4.5, col);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}: {} ({:.0}%)",
+                                        name,
+                                        cnt,
+                                        cnt as f32 / total_f * 100.0
+                                    ))
                                     .size(11.5)
                                     .color(pal.text_secondary),
-                            );
-                        });
-                    }
+                                );
+                            });
+                        }
+                    });
                 });
             });
 
         ui.add_space(SPACE_MD);
 
-        let mut track_plays: Vec<(usize, u32)> = self
-            .playlist
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| self.play_counts.get(&t.path).copied().map(|c| (i, c)))
-            .collect();
-        let mut artist_plays: HashMap<String, u32> = HashMap::new();
-        for (i, c) in &track_plays {
-            if let Some(t) = self.playlist.get(*i) {
-                *artist_plays.entry(t.artis.clone()).or_insert(0) += *c;
-            }
-        }
-        if track_plays.len() > 15 {
-            track_plays.select_nth_unstable_by(14, |a, b| b.1.cmp(&a.1));
-            track_plays.truncate(15);
-        }
-        track_plays.sort_by(|a, b| b.1.cmp(&a.1));
-
-        let mut top_artists: Vec<(String, u32)> = artist_plays.into_iter().collect();
-        if top_artists.len() > 15 {
-            top_artists.select_nth_unstable_by(14, |a, b| b.1.cmp(&a.1));
-            top_artists.truncate(15);
-        }
-        top_artists.sort_by(|a, b| b.1.cmp(&a.1));
-
-        let max_track_play = track_plays.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
+        // === 3. TOP LAGU & TOP ARTIS (2 KOLOM PRESISI) ===
+        let top_tracks = self.cached_top_tracks.clone();
+        let top_artists = self.cached_top_artists.clone();
+        let max_track_play = top_tracks.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
         let max_artist_play = top_artists.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
 
-        let col_w = ((ui.available_width() - SPACE_MD) * 0.5).max(220.0);
-        egui::ScrollArea::vertical().id_salt("ramp_stats_scroll").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = SPACE_MD;
-                egui::Frame::none()
-                    .fill(pal.glass_card)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
-                    .rounding(egui::Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_width((col_w - 28.0).max(160.0));
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("TOP LAGU PALING SERING DIPUTAR").strong().size(11.0).color(pal.text_muted));
-                            if !track_plays.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("▶ Putar Top Mix")
-                                                    .strong()
-                                                    .size(10.5)
-                                                    .color(pal.text_on_accent),
-                                            )
-                                            .fill(acc)
-                                            .rounding(egui::Rounding::same(10.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let q: Vec<usize> = track_plays.iter().map(|(i, _)| *i).collect();
-                                        if let Some(&first) = q.first() {
-                                            self.putar_dengan_konteks(ctx, first, q);
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                        ui.add_space(8.0);
-                        if track_plays.is_empty() {
-                            ui.label(egui::RichText::new("Belum ada data pemutaran. Putar lagu untuk mulai mencatat statistik.").size(12.0).color(pal.text_secondary));
-                        } else {
-                            let mut play_pick: Option<usize> = None;
-                            for (rank, (ti, cnt)) in track_plays.iter().enumerate() {
-                                if let Some(t) = self.playlist.get(*ti) {
-                                    let row_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click()).0;
-                                    let frac = (*cnt as f32 / max_track_play).clamp(0.05, 1.0);
-                                    let bar_r = egui::Rect::from_min_max(
-                                        row_rect.min,
-                                        egui::pos2(row_rect.min.x + row_rect.width() * frac, row_rect.max.y),
-                                    );
-                                    ui.painter().rect_filled(bar_r, egui::Rounding::same(7.0), self.accent.soft_bg(pal.mode));
-                                    let rank_col = if rank < 3 { pal.hires_gold } else { acc_txt };
-                                    ui.painter().text(
-                                        egui::pos2(row_rect.left() + 8.0, row_rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        format!("{:02}", rank + 1),
-                                        egui::FontId::monospace(11.0),
-                                        rank_col,
-                                    );
-                                    ui.painter().text(
-                                        egui::pos2(row_rect.left() + 32.0, row_rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        format!("{} — {}", t.judul, t.artis),
-                                        egui::FontId::proportional(12.0),
-                                        pal.text_primary,
-                                    );
-                                    ui.painter().text(
-                                        egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        format!("{}×", cnt),
-                                        egui::FontId::proportional(11.5),
-                                        pal.text_secondary,
-                                    );
-                                    if ui.interact(row_rect, ui.make_persistent_id(("stat_t", *ti)), egui::Sense::click()).clicked() {
-                                        play_pick = Some(*ti);
-                                    }
-                                    ui.add_space(3.0);
-                                }
-                            }
-                            if let Some(ti) = play_pick {
-                                let q: Vec<usize> = track_plays.iter().map(|(i, _)| *i).collect();
-                                self.putar_dengan_konteks(ctx, ti, q);
-                            }
-                        }
-                    });
+        egui::ScrollArea::vertical()
+            .id_salt("ramp_stats_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let inner_scroll_w = (ui.available_width() - 8.0).max(320.0);
+                let col_w = ((inner_scroll_w - SPACE_MD) * 0.5).floor().max(180.0);
+                let row_w = (col_w - 28.0).max(140.0);
 
-                egui::Frame::none()
-                    .fill(pal.glass_card)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
-                    .rounding(egui::Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_width((col_w - 28.0).max(160.0));
-                        ui.label(egui::RichText::new("TOP ARTIS").strong().size(11.0).color(pal.text_muted));
-                        ui.add_space(8.0);
-                        if top_artists.is_empty() {
-                            ui.label(egui::RichText::new("Belum ada data artis.").size(12.0).color(pal.text_secondary));
-                        } else {
-                            let mut open_artist: Option<String> = None;
-                            for (rank, (art, cnt)) in top_artists.iter().enumerate() {
-                                let row_rect = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click()).0;
-                                let frac = (*cnt as f32 / max_artist_play).clamp(0.05, 1.0);
-                                let bar_r = egui::Rect::from_min_max(
-                                    row_rect.min,
-                                    egui::pos2(row_rect.min.x + row_rect.width() * frac, row_rect.max.y),
-                                );
-                                ui.painter().rect_filled(bar_r, egui::Rounding::same(7.0), pal.glass_pill);
-                                let rank_col = if rank < 3 { pal.hires_gold } else { acc_txt };
-                                ui.painter().text(
-                                    egui::pos2(row_rect.left() + 8.0, row_rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    format!("{:02}", rank + 1),
-                                    egui::FontId::monospace(11.0),
-                                    rank_col,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(row_rect.left() + 32.0, row_rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    art,
-                                    egui::FontId::proportional(12.0),
-                                    pal.text_primary,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    format!("{}×", cnt),
-                                    egui::FontId::proportional(11.5),
-                                    pal.text_secondary,
-                                );
-                                if ui.interact(row_rect, ui.make_persistent_id(("stat_a", rank)), egui::Sense::click()).clicked() {
-                                    open_artist = Some(art.clone());
-                                }
-                                ui.add_space(3.0);
-                            }
-                            if let Some(art) = open_artist {
-                                self.tab_aktif = NavTab::Artis;
-                                self.grup_dipilih = Some(art);
-                                self.cache_dirty = true;
-                            }
-                        }
-                    });
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_MD;
+
+                    // Kolom Kiri: Top Lagu
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::Frame::none()
+                                .fill(pal.glass_card)
+                                .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                .rounding(egui::Rounding::same(14.0))
+                                .inner_margin(egui::Margin::same(14.0))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(row_w);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("TOP LAGU")
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(pal.text_muted),
+                                            );
+                                            if !top_tracks.is_empty() {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new("▶ Putar Top Mix")
+                                                                        .strong()
+                                                                        .size(10.5)
+                                                                        .color(pal.text_on_accent),
+                                                                )
+                                                                .fill(acc)
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            let q: Vec<usize> = top_tracks
+                                                                .iter()
+                                                                .map(|(i, _)| *i)
+                                                                .collect();
+                                                            if let Some(&first) = q.first() {
+                                                                self.putar_dengan_konteks(ctx, first, q);
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(8.0);
+                                        if top_tracks.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Belum ada data pemutaran. Putar lagu untuk mulai mencatat statistik.",
+                                                )
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                            );
+                                        } else {
+                                            let mut play_pick: Option<usize> = None;
+                                            for (rank, (ti, cnt)) in top_tracks.iter().enumerate() {
+                                                if let Some(t) = self.playlist.get(*ti) {
+                                                    let (row_rect, resp) = ui.allocate_exact_size(
+                                                        egui::vec2(row_w, 30.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    let frac = (*cnt as f32 / max_track_play)
+                                                        .clamp(0.06, 1.0);
+                                                    let bar_r = egui::Rect::from_min_max(
+                                                        row_rect.min,
+                                                        egui::pos2(
+                                                            row_rect.min.x + row_rect.width() * frac,
+                                                            row_rect.max.y,
+                                                        ),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        bar_r,
+                                                        egui::Rounding::same(7.0),
+                                                        if resp.hovered() {
+                                                            self.accent.border_tint(pal.mode).linear_multiply(0.35)
+                                                        } else {
+                                                            self.accent.soft_bg(pal.mode)
+                                                        },
+                                                    );
+                                                    if resp.hovered() {
+                                                        ui.painter().rect_stroke(
+                                                            row_rect,
+                                                            egui::Rounding::same(7.0),
+                                                            egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)),
+                                                        );
+                                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                    }
+                                                    let rank_col = if rank < 3 {
+                                                        pal.hires_gold
+                                                    } else {
+                                                        acc_txt
+                                                    };
+                                                    ui.painter().text(
+                                                        egui::pos2(row_rect.left() + 8.0, row_rect.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        format!("{:02}", rank + 1),
+                                                        egui::FontId::monospace(11.0),
+                                                        rank_col,
+                                                    );
+                                                    let txt_clip = egui::Rect::from_min_max(
+                                                        egui::pos2(row_rect.left() + 30.0, row_rect.top()),
+                                                        egui::pos2(
+                                                            (row_rect.right() - 44.0)
+                                                                .max(row_rect.left() + 50.0),
+                                                            row_rect.bottom(),
+                                                        ),
+                                                    );
+                                                    ui.painter().with_clip_rect(txt_clip).text(
+                                                        egui::pos2(row_rect.left() + 30.0, row_rect.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        format!("{} — {}", t.judul, t.artis),
+                                                        egui::FontId::proportional(12.0),
+                                                        pal.text_primary,
+                                                    );
+                                                    ui.painter().text(
+                                                        egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
+                                                        egui::Align2::RIGHT_CENTER,
+                                                        format!("{}×", cnt),
+                                                        egui::FontId::proportional(11.5),
+                                                        pal.text_secondary,
+                                                    );
+                                                    if resp.clicked() {
+                                                        play_pick = Some(*ti);
+                                                    }
+                                                    ui.add_space(4.0);
+                                                }
+                                            }
+                                            if let Some(ti) = play_pick {
+                                                let q: Vec<usize> =
+                                                    top_tracks.iter().map(|(i, _)| *i).collect();
+                                                self.putar_dengan_konteks(ctx, ti, q);
+                                            }
+                                        }
+                                    });
+                                });
+                        },
+                    );
+
+                    // Kolom Kanan: Top Artis
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::Frame::none()
+                                .fill(pal.glass_card)
+                                .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                .rounding(egui::Rounding::same(14.0))
+                                .inner_margin(egui::Margin::same(14.0))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(row_w);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("TOP ARTIS")
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(pal.text_muted),
+                                            );
+                                        });
+                                        ui.add_space(8.0);
+                                        if top_artists.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("Belum ada data artis.")
+                                                    .size(12.0)
+                                                    .color(pal.text_secondary),
+                                            );
+                                        } else {
+                                            let mut open_artist: Option<String> = None;
+                                            for (rank, (art, cnt)) in top_artists.iter().enumerate() {
+                                                let (row_rect, resp) = ui.allocate_exact_size(
+                                                    egui::vec2(row_w, 30.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                let frac = (*cnt as f32 / max_artist_play)
+                                                    .clamp(0.06, 1.0);
+                                                let bar_r = egui::Rect::from_min_max(
+                                                    row_rect.min,
+                                                    egui::pos2(
+                                                        row_rect.min.x + row_rect.width() * frac,
+                                                        row_rect.max.y,
+                                                    ),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    bar_r,
+                                                    egui::Rounding::same(7.0),
+                                                    if resp.hovered() {
+                                                        pal.glass_card_hover
+                                                    } else {
+                                                        pal.glass_pill
+                                                    },
+                                                );
+                                                if resp.hovered() {
+                                                    ui.painter().rect_stroke(
+                                                        row_rect,
+                                                        egui::Rounding::same(7.0),
+                                                        egui::Stroke::new(1.0_f32, self.accent.border_tint(pal.mode)),
+                                                    );
+                                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                }
+                                                let rank_col = if rank < 3 {
+                                                    pal.hires_gold
+                                                } else {
+                                                    acc_txt
+                                                };
+                                                ui.painter().text(
+                                                    egui::pos2(row_rect.left() + 8.0, row_rect.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    format!("{:02}", rank + 1),
+                                                    egui::FontId::monospace(11.0),
+                                                    rank_col,
+                                                );
+                                                let txt_clip = egui::Rect::from_min_max(
+                                                    egui::pos2(row_rect.left() + 30.0, row_rect.top()),
+                                                    egui::pos2(
+                                                        (row_rect.right() - 44.0)
+                                                            .max(row_rect.left() + 50.0),
+                                                        row_rect.bottom(),
+                                                    ),
+                                                );
+                                                ui.painter().with_clip_rect(txt_clip).text(
+                                                    egui::pos2(row_rect.left() + 30.0, row_rect.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    art,
+                                                    egui::FontId::proportional(12.0),
+                                                    pal.text_primary,
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
+                                                    egui::Align2::RIGHT_CENTER,
+                                                    format!("{}×", cnt),
+                                                    egui::FontId::proportional(11.5),
+                                                    pal.text_secondary,
+                                                );
+                                                if resp.clicked() {
+                                                    open_artist = Some(art.clone());
+                                                }
+                                                ui.add_space(4.0);
+                                            }
+                                            if let Some(art) = open_artist {
+                                                self.tab_aktif = NavTab::Artis;
+                                                self.grup_dipilih = Some(art);
+                                                self.cache_dirty = true;
+                                            }
+                                        }
+                                    });
+                                });
+                        },
+                    );
+                });
             });
-        });
     }
 
     fn render_settings_tab(
@@ -8504,63 +8757,73 @@ impl RampApp {
 
         let avail = ui.available_size();
         let left_w = 196.0_f32;
-        let right_w = (avail.x - left_w - SPACE_MD).max(260.0);
+        let right_w = (avail.x - left_w - SPACE_MD - 4.0).max(260.0);
 
-        ui.allocate_ui_with_layout(
-            egui::vec2(avail.x, avail.y),
-            egui::Layout::left_to_right(egui::Align::TOP),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = SPACE_MD;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_MD;
 
-                // Kolom Kiri: Kategori Pengaturan
-                egui::Frame::none()
-                    .fill(pal.glass_card)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
-                    .rounding(egui::Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(10.0))
-                    .show(ui, |ui| {
-                        ui.set_width(left_w - 20.0);
-                        ui.set_min_height((avail.y - 24.0).max(200.0));
-                        let cats = [
-                            (0u8, "🔊  Audio & Output"),
-                            (1u8, "🎨  Tampilan & Tema"),
-                            (2u8, "📁  Pustaka & Scan"),
-                            (3u8, "🎵  Lirik & Metadata"),
-                            (4u8, "⌨  Pintasan & Info"),
-                        ];
-                        for (id, label) in cats {
-                            let active = self.settings_cat == id;
-                            if ui
-                                .add_sized(
-                                    egui::vec2(left_w - 20.0, 36.0),
-                                    egui::Button::new(
-                                        egui::RichText::new(label)
-                                            .strong()
-                                            .size(12.5)
-                                            .color(if active {
-                                                pal.text_on_accent
-                                            } else {
-                                                pal.text_primary
-                                            }),
-                                    )
-                                    .fill(if active { acc } else { pal.glass_pill })
-                                    .rounding(egui::Rounding::same(10.0)),
-                                )
-                                .clicked()
-                            {
-                                self.settings_cat = id;
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
+            // Kolom Kiri: Kategori Pengaturan (Strict top-down)
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, avail.y),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    egui::Frame::none()
+                        .fill(pal.glass_card)
+                        .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                        .rounding(egui::Rounding::same(14.0))
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(left_w - 20.0);
+                                ui.set_min_height((avail.y - 24.0).max(200.0));
+                                let cats = [
+                                    (0u8, "🔊  Audio & Output"),
+                                    (1u8, "🎨  Tampilan & Tema"),
+                                    (2u8, "📁  Pustaka & Scan"),
+                                    (3u8, "🎵  Lirik & Metadata"),
+                                    (4u8, "⌨  Pintasan & Info"),
+                                ];
+                                for (id, label) in cats {
+                                    let active = self.settings_cat == id;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(left_w - 20.0, 36.0),
+                                            egui::Button::new(
+                                                egui::RichText::new(label)
+                                                    .strong()
+                                                    .size(12.5)
+                                                    .color(if active {
+                                                        pal.text_on_accent
+                                                    } else {
+                                                        pal.text_primary
+                                                    }),
+                                            )
+                                            .fill(if active { acc } else { pal.glass_pill })
+                                            .rounding(egui::Rounding::same(10.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings_cat = id;
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        });
+                },
+            );
 
-                // Kolom Kanan: Isi Kategori Pengaturan
-                ui.allocate_ui(egui::vec2(right_w, avail.y), |ui| {
+            // Kolom Kanan: Isi Kategori Pengaturan (Strict top-down)
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, avail.y),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("ramp_settings_detail_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_width((right_w - 14.0).max(220.0));
+                            let card_w = (right_w - 16.0).max(220.0);
+                            let inner_w = (card_w - 28.0).max(180.0);
+
                             match self.settings_cat {
                                 0 => {
                                     // === 1. AUDIO & OUTPUT ===
@@ -8570,71 +8833,79 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("PERANGKAT OUTPUT AUDIO (DAC / SPEAKER / TWS)")
-                                                        .strong()
-                                                        .size(11.0)
-                                                        .color(pal.text_muted),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new("↻ Refresh")
-                                                                    .size(11.0)
-                                                                    .color(acc_txt),
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("PERANGKAT OUTPUT AUDIO (DAC / SPEAKER / TWS)")
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("↻ Refresh")
+                                                                            .size(11.0)
+                                                                            .color(acc_txt),
+                                                                    )
+                                                                    .fill(pal.glass_pill)
+                                                                    .rounding(egui::Rounding::same(8.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.available_output_devices =
+                                                                    Self::enumerate_output_devices();
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                let cur_dev = self
+                                                    .audio_output_device
+                                                    .clone()
+                                                    .unwrap_or_else(|| "Default Sistem".to_string());
+                                                let mut chosen_dev: Option<Option<String>> = None;
+                                                egui::ComboBox::from_id_salt("ramp_settings_output_dev")
+                                                    .selected_text(&cur_dev)
+                                                    .width((inner_w - 8.0).max(160.0))
+                                                    .show_ui(ui, |ui| {
+                                                        if ui
+                                                            .selectable_label(
+                                                                self.audio_output_device.is_none(),
+                                                                "Default Sistem (Otomatis)",
                                                             )
-                                                            .fill(pal.glass_pill)
-                                                            .rounding(egui::Rounding::same(8.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.available_output_devices =
-                                                            Self::enumerate_output_devices();
-                                                    }
-                                                });
-                                            });
-                                            ui.add_space(8.0);
-                                            let cur_dev = self
-                                                .audio_output_device
-                                                .clone()
-                                                .unwrap_or_else(|| "Default Sistem".to_string());
-                                            let mut chosen_dev: Option<Option<String>> = None;
-                                            egui::ComboBox::from_id_salt("ramp_settings_output_dev")
-                                                .selected_text(&cur_dev)
-                                                .width((ui.available_width() - 12.0).max(200.0))
-                                                .show_ui(ui, |ui| {
-                                                    if ui
-                                                        .selectable_label(
-                                                            self.audio_output_device.is_none(),
-                                                            "Default Sistem (Otomatis)",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        chosen_dev = Some(None);
-                                                    }
-                                                    for d in &self.available_output_devices {
-                                                        let sel = self.audio_output_device.as_deref()
-                                                            == Some(d.as_str());
-                                                        if ui.selectable_label(sel, d).clicked() {
-                                                            chosen_dev = Some(Some(d.clone()));
+                                                            .clicked()
+                                                        {
+                                                            chosen_dev = Some(None);
                                                         }
-                                                    }
-                                                });
-                                            if let Some(target_dev) = chosen_dev {
-                                                self.switch_audio_output_device(
-                                                    ctx, target_dev, now_time,
+                                                        for d in &self.available_output_devices {
+                                                            let sel = self
+                                                                .audio_output_device
+                                                                .as_deref()
+                                                                == Some(d.as_str());
+                                                            if ui.selectable_label(sel, d).clicked() {
+                                                                chosen_dev = Some(Some(d.clone()));
+                                                            }
+                                                        }
+                                                    });
+                                                if let Some(target_dev) = chosen_dev {
+                                                    self.switch_audio_output_device(
+                                                        ctx, target_dev, now_time,
+                                                    );
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Mendukung hot-switch perangkat output tanpa menghentikan lagu.",
+                                                    )
+                                                    .size(11.0)
+                                                    .color(pal.text_secondary),
                                                 );
-                                            }
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    "Mendukung hot-switch perangkat output tanpa menghentikan lagu.",
-                                                )
-                                                .size(11.0)
-                                                .color(pal.text_secondary),
-                                            );
+                                            });
                                         });
 
                                     ui.add_space(SPACE_MD);
@@ -8645,83 +8916,140 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("DSP, EQUALIZER & REPLAYGAIN")
-                                                        .strong()
-                                                        .size(11.0)
-                                                        .color(pal.text_muted),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("DSP, EQUALIZER & REPLAYGAIN")
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("Buka Studio EQ (E)")
+                                                                            .strong()
+                                                                            .size(11.0)
+                                                                            .color(pal.text_on_accent),
+                                                                    )
+                                                                    .fill(acc)
+                                                                    .rounding(egui::Rounding::same(9.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.show_eq_window = true;
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("Reset DSP ke Flat")
+                                                                            .size(11.0)
+                                                                            .color(pal.text_primary),
+                                                                    )
+                                                                    .fill(pal.glass_pill)
+                                                                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                                                    .rounding(egui::Rounding::same(9.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.dsp_config.preset = EqPreset::Flat;
+                                                                self.dsp_config.bands_db = [0.0; EQ_BANDS];
+                                                                self.dsp_config.preamp_db = 0.0;
+                                                                self.dsp_config.balance = 0.0;
+                                                                self.dsp_config.active_profile_name = None;
+                                                                self.apply_dsp_change(true);
+                                                                self.show_notice(
+                                                                    "DSP direset ke Flat (0.0 dB).".to_string(),
+                                                                    now_time,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                let mut dsp_save = false;
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.dsp_config.enabled,
+                                                        "Aktifkan 10-Band RBJ Biquad Equalizer",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    dsp_save = true;
+                                                }
+                                                ui.add_space(6.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Preamp Gain:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
                                                     if ui
                                                         .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new("Buka Studio EQ (E)")
-                                                                    .strong()
-                                                                    .size(11.0)
-                                                                    .color(pal.text_on_accent),
+                                                            egui::Slider::new(
+                                                                &mut self.dsp_config.preamp_db,
+                                                                -12.0..=12.0,
                                                             )
-                                                            .fill(acc)
-                                                            .rounding(egui::Rounding::same(9.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.show_eq_window = true;
-                                                    }
-                                                });
-                                            });
-                                            ui.add_space(8.0);
-                                            let mut dsp_save = false;
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.dsp_config.enabled,
-                                                    "Aktifkan 10-Band RBJ Biquad Equalizer",
-                                                )
-                                                .changed()
-                                            {
-                                                dsp_save = true;
-                                            }
-                                            ui.add_space(6.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Preamp Gain:").size(12.0).color(pal.text_secondary));
-                                                if ui
-                                                    .add(
-                                                        egui::Slider::new(&mut self.dsp_config.preamp_db, -12.0..=12.0)
                                                             .suffix(" dB")
                                                             .step_by(0.5),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    dsp_save = true;
-                                                }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Balance L/R:").size(12.0).color(pal.text_secondary));
-                                                if ui
-                                                    .add(
-                                                        egui::Slider::new(&mut self.dsp_config.balance, -1.0..=1.0)
-                                                            .step_by(0.05),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    dsp_save = true;
-                                                }
-                                            });
-                                            ui.add_space(6.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("ReplayGain:").size(12.0).color(pal.text_secondary));
-                                                for mode in [ReplayGainMode::Off, ReplayGainMode::Track, ReplayGainMode::Album] {
-                                                    if ui
-                                                        .selectable_value(&mut self.dsp_config.replay_gain, mode, mode.label())
+                                                        )
                                                         .changed()
                                                     {
                                                         dsp_save = true;
                                                     }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Balance L/R:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    if ui
+                                                        .add(
+                                                            egui::Slider::new(
+                                                                &mut self.dsp_config.balance,
+                                                                -1.0..=1.0,
+                                                            )
+                                                            .step_by(0.05),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        dsp_save = true;
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("ReplayGain:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for mode in [
+                                                        ReplayGainMode::Off,
+                                                        ReplayGainMode::Track,
+                                                        ReplayGainMode::Album,
+                                                    ] {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut self.dsp_config.replay_gain,
+                                                                mode,
+                                                                mode.label(),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            dsp_save = true;
+                                                        }
+                                                    }
+                                                });
+                                                if dsp_save {
+                                                    self.apply_dsp_change(true);
                                                 }
                                             });
-                                            if dsp_save {
-                                                self.apply_dsp_change(true);
-                                            }
                                         });
 
                                     ui.add_space(SPACE_MD);
@@ -8732,34 +9060,52 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new("PEMUTARAN & TRANSISI")
-                                                    .strong()
-                                                    .size(11.0)
-                                                    .color(pal.text_muted),
-                                            );
-                                            ui.add_space(8.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Kecepatan Putar:").size(12.0).color(pal.text_secondary));
-                                                for spd in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
-                                                    let sel = (self.playback_speed - spd).abs() < 0.01;
-                                                    if ui.selectable_label(sel, format!("{:.2}×", spd)).clicked() {
-                                                        self.playback_speed = spd;
-                                                        self.sink.set_speed(spd);
-                                                        self.simpan_config();
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.label(
+                                                    egui::RichText::new("PEMUTARAN & TRANSISI")
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Kecepatan Putar:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for spd in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                                                        let sel =
+                                                            (self.playback_speed - spd).abs() < 0.01;
+                                                        if ui
+                                                            .selectable_label(sel, format!("{:.2}×", spd))
+                                                            .clicked()
+                                                        {
+                                                            self.playback_speed = spd;
+                                                            self.sink.set_speed(spd);
+                                                            self.simpan_config();
+                                                        }
                                                     }
+                                                });
+                                                ui.add_space(6.0);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.micro_fade_in,
+                                                        "Micro Fade-In Anti-Click (~22 ms) saat mulai & seek",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.simpan_config();
                                                 }
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Perubahan berlaku untuk pemutaran lagu berikutnya / saat ganti output.",
+                                                    )
+                                                    .size(10.5)
+                                                    .color(pal.text_muted),
+                                                );
                                             });
-                                            ui.add_space(6.0);
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.micro_fade_in,
-                                                    "Micro Fade-In Anti-Click (~22 ms) saat mulai & seek",
-                                                )
-                                                .changed()
-                                            {
-                                                self.simpan_config();
-                                            }
                                         });
                                 }
                                 1 => {
@@ -8770,46 +9116,105 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new("TEMA & WARNA AKSEN")
-                                                    .strong()
-                                                    .size(11.0)
-                                                    .color(pal.text_muted),
-                                            );
-                                            ui.add_space(8.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Mode Tema:").size(12.0).color(pal.text_secondary));
-                                                for (tm, lbl) in [(ThemeMode::Dark, "🌙 Gelap (Dark)"), (ThemeMode::Light, "☀ Terang (Light)")] {
-                                                    if ui.selectable_label(self.theme_mode == tm, lbl).clicked() {
-                                                        self.theme_mode = tm;
-                                                        self.simpan_config();
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("TEMA & WARNA AKSEN")
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("Reset Tampilan Default")
+                                                                            .size(11.0)
+                                                                            .color(pal.text_primary),
+                                                                    )
+                                                                    .fill(pal.glass_pill)
+                                                                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                                                    .rounding(egui::Rounding::same(9.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.theme_mode = ThemeMode::Dark;
+                                                                self.accent = AccentTheme::Cyan;
+                                                                self.enable_bg_blur = true;
+                                                                self.enable_seek_wave = true;
+                                                                self.mini_always_on_top = true;
+                                                                self.now_playing_mode = NowPlayingMode::Cover;
+                                                                self.set_list_view_mode(ListViewMode::DetailList, now_time);
+                                                                self.simpan_config();
+                                                                self.show_notice(
+                                                                    "Tampilan dikembalikan ke default.".to_string(),
+                                                                    now_time,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Mode Tema:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for (tm, lbl) in [
+                                                        (ThemeMode::Dark, "🌙 Gelap (Dark)"),
+                                                        (ThemeMode::Light, "☀ Terang (Light)"),
+                                                    ] {
+                                                        if ui
+                                                            .selectable_label(self.theme_mode == tm, lbl)
+                                                            .clicked()
+                                                        {
+                                                            self.theme_mode = tm;
+                                                            self.simpan_config();
+                                                        }
                                                     }
-                                                }
-                                            });
-                                            ui.add_space(8.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.label(egui::RichText::new("Warna Aksen:").size(12.0).color(pal.text_secondary));
-                                                for ac in [AccentTheme::Cyan, AccentTheme::Gold, AccentTheme::Emerald, AccentTheme::Crimson] {
-                                                    let c = ac.fill_accent(pal.mode);
-                                                    let active = self.accent == ac;
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new(ac.label())
-                                                                    .strong()
-                                                                    .size(11.5)
-                                                                    .color(if active { pal.text_on_accent } else { pal.text_primary }),
+                                                });
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Warna Aksen:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for ac in [
+                                                        AccentTheme::Cyan,
+                                                        AccentTheme::Gold,
+                                                        AccentTheme::Emerald,
+                                                        AccentTheme::Crimson,
+                                                    ] {
+                                                        let c = ac.fill_accent(pal.mode);
+                                                        let active = self.accent == ac;
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(ac.label())
+                                                                        .strong()
+                                                                        .size(11.5)
+                                                                        .color(if active {
+                                                                            pal.text_on_accent
+                                                                        } else {
+                                                                            pal.text_primary
+                                                                        }),
+                                                                )
+                                                                .fill(if active { c } else { pal.glass_pill })
+                                                                .stroke(egui::Stroke::new(1.5_f32, c))
+                                                                .rounding(egui::Rounding::same(10.0)),
                                                             )
-                                                            .fill(if active { c } else { pal.glass_pill })
-                                                            .stroke(egui::Stroke::new(1.5_f32, c))
-                                                            .rounding(egui::Rounding::same(10.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.accent = ac;
-                                                        self.simpan_config();
+                                                            .clicked()
+                                                        {
+                                                            self.accent = ac;
+                                                            self.simpan_config();
+                                                        }
                                                     }
-                                                }
+                                                });
                                             });
                                         });
 
@@ -8821,63 +9226,86 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new("ANIMASI, NOW PLAYING & TATA LETAK")
-                                                    .strong()
-                                                    .size(11.0)
-                                                    .color(pal.text_muted),
-                                            );
-                                            ui.add_space(8.0);
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.enable_bg_blur,
-                                                    "Backdrop Cover Art Blur (Glassmorphism Ambient)",
-                                                )
-                                                .changed()
-                                            {
-                                                self.simpan_config();
-                                            }
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.enable_seek_wave,
-                                                    "Animasi Gelombang Seek Bar (One UI Wave)",
-                                                )
-                                                .changed()
-                                            {
-                                                self.simpan_config();
-                                            }
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.mini_always_on_top,
-                                                    "Mini Player Always-on-Top (PIN)",
-                                                )
-                                                .changed()
-                                            {
-                                                self.simpan_config();
-                                            }
-                                            ui.add_space(8.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Mode Now Playing:").size(12.0).color(pal.text_secondary));
-                                                for (m, lbl) in [
-                                                    (NowPlayingMode::Cover, "Cover"),
-                                                    (NowPlayingMode::Vinyl, "Vinyl"),
-                                                    (NowPlayingMode::VuMeter, "VU Meter"),
-                                                    (NowPlayingMode::Lyrics, "Lirik & Info"),
-                                                ] {
-                                                    if ui.selectable_label(self.now_playing_mode == m, lbl).clicked() {
-                                                        self.now_playing_mode = m;
-                                                        self.simpan_config();
-                                                    }
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.label(
+                                                    egui::RichText::new("ANIMASI, NOW PLAYING & TATA LETAK")
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
+                                                );
+                                                ui.add_space(8.0);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.enable_bg_blur,
+                                                        "Backdrop Cover Art Blur (Glassmorphism Ambient)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.simpan_config();
                                                 }
-                                            });
-                                            ui.add_space(6.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Kepadatan Pustaka:").size(12.0).color(pal.text_secondary));
-                                                for m in ListViewMode::ALL {
-                                                    if ui.selectable_label(self.list_view_mode == m, m.label()).clicked() {
-                                                        self.set_list_view_mode(m, now_time);
-                                                    }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.enable_seek_wave,
+                                                        "Animasi Gelombang Seek Bar (One UI Wave)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.simpan_config();
                                                 }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.mini_always_on_top,
+                                                        "Mini Player Always-on-Top (PIN)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.simpan_config();
+                                                }
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Mode Now Playing:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for (m, lbl) in [
+                                                        (NowPlayingMode::Cover, "Cover"),
+                                                        (NowPlayingMode::Vinyl, "Vinyl"),
+                                                        (NowPlayingMode::VuMeter, "VU Meter"),
+                                                        (NowPlayingMode::Lyrics, "Lirik & Info"),
+                                                    ] {
+                                                        if ui
+                                                            .selectable_label(
+                                                                self.now_playing_mode == m,
+                                                                lbl,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.now_playing_mode = m;
+                                                            self.simpan_config();
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Kepadatan Pustaka:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    for m in ListViewMode::ALL {
+                                                        if ui
+                                                            .selectable_label(
+                                                                self.list_view_mode == m,
+                                                                m.label(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.set_list_view_mode(m, now_time);
+                                                        }
+                                                    }
+                                                });
                                             });
                                         });
                                 }
@@ -8889,97 +9317,209 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("FOLDER MUSIK PUSTAKA")
-                                                        .strong()
-                                                        .size(11.0)
-                                                        .color(pal.text_muted),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("FOLDER MUSIK PUSTAKA")
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("↻ Scan Ulang")
+                                                                            .size(11.0)
+                                                                            .color(pal.text_primary),
+                                                                    )
+                                                                    .fill(pal.glass_pill)
+                                                                    .rounding(egui::Rounding::same(9.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                self.mulai_scan_async(ctx);
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new("+ Tambah Folder")
+                                                                            .strong()
+                                                                            .size(11.0)
+                                                                            .color(pal.text_on_accent),
+                                                                    )
+                                                                    .fill(acc)
+                                                                    .rounding(egui::Rounding::same(9.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                if let Some(folder) =
+                                                                    FileDialog::new().pick_folder()
+                                                                {
+                                                                    self.tambah_folder(ctx, folder);
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                if self.daftar_folder.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new("Belum ada folder musik.")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                } else {
+                                                    let mut rm_idx: Option<usize> = None;
+                                                    for (fi, f) in self.daftar_folder.iter().enumerate() {
+                                                        ui.horizontal(|ui| {
+                                                            let lbl_w = (inner_w - 66.0).max(100.0);
+                                                            ui.allocate_ui(
+                                                                egui::vec2(lbl_w, 20.0),
+                                                                |ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(format!(
+                                                                                "📂 {}",
+                                                                                f.display()
+                                                                            ))
+                                                                            .size(12.0)
+                                                                            .color(pal.text_primary),
+                                                                        )
+                                                                        .truncate(),
+                                                                    );
+                                                                },
+                                                            );
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    if ui.small_button("Hapus").clicked() {
+                                                                        rm_idx = Some(fi);
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                    }
+                                                    if let Some(fi) = rm_idx {
+                                                        self.daftar_folder.remove(fi);
+                                                        self.simpan_config();
+                                                        self.mulai_scan_async(ctx);
+                                                    }
+                                                }
+                                                ui.add_space(10.0);
+                                                ui.separator();
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Urutan Default:")
+                                                            .size(12.0)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    let mut sort_changed = false;
+                                                    egui::ComboBox::from_id_salt("ramp_settings_sort_by")
+                                                        .selected_text(self.sort_by.label())
+                                                        .width(156.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for opsi in SortBy::ALL {
+                                                                if ui
+                                                                    .selectable_value(
+                                                                        &mut self.sort_by,
+                                                                        opsi,
+                                                                        opsi.label(),
+                                                                    )
+                                                                    .changed()
+                                                                {
+                                                                    sort_changed = true;
+                                                                }
+                                                            }
+                                                        });
+                                                    let dir_lbl = match (self.sort_by, self.sort_asc) {
+                                                        (SortBy::BaruDitambahkan, true) => "Terbaru",
+                                                        (SortBy::BaruDitambahkan, false) => "Terlama",
+                                                        (_, true) => "A–Z",
+                                                        (_, false) => "Z–A",
+                                                    };
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                egui::RichText::new("↻ Scan Ulang")
-                                                                    .size(11.0)
+                                                                egui::RichText::new(dir_lbl)
+                                                                    .size(11.5)
                                                                     .color(pal.text_primary),
                                                             )
                                                             .fill(pal.glass_pill)
+                                                            .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
                                                             .rounding(egui::Rounding::same(9.0)),
                                                         )
                                                         .clicked()
                                                     {
-                                                        self.mulai_scan_async(ctx);
+                                                        self.sort_asc = !self.sort_asc;
+                                                        sort_changed = true;
+                                                    }
+                                                    if sort_changed {
+                                                        self.terapkan_sortir();
+                                                        self.simpan_config();
+                                                    }
+                                                });
+                                                ui.add_space(10.0);
+                                                ui.separator();
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(
+                                                                    "Bersihkan Cache Thumbnail",
+                                                                )
+                                                                .size(11.5)
+                                                                .color(pal.text_primary),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .rounding(egui::Rounding::same(10.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.thumb_cache.clear();
+                                                        self.show_notice(
+                                                            "Cache thumbnail dibersihkan.".to_string(),
+                                                            now_time,
+                                                        );
                                                     }
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                egui::RichText::new("+ Tambah Folder")
-                                                                    .strong()
-                                                                    .size(11.0)
-                                                                    .color(pal.text_on_accent),
+                                                                egui::RichText::new(
+                                                                    "📂 Buka Lokasi Config",
+                                                                )
+                                                                .size(11.5)
+                                                                .color(acc_txt),
                                                             )
-                                                            .fill(acc)
-                                                            .rounding(egui::Rounding::same(9.0)),
+                                                            .fill(pal.glass_pill)
+                                                            .rounding(egui::Rounding::same(10.0)),
                                                         )
                                                         .clicked()
                                                     {
-                                                        if let Some(folder) = FileDialog::new().pick_folder() {
-                                                            self.tambah_folder(ctx, folder);
-                                                        }
+                                                        self.open_track_in_explorer(
+                                                            &config_file_path(),
+                                                            now_time,
+                                                        );
                                                     }
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "Total: {} lagu • {} Hi-Res • {} SQ",
+                                                            self.playlist.len(),
+                                                            self.hires_total,
+                                                            self.sq_total
+                                                        ))
+                                                        .size(11.5)
+                                                        .color(pal.text_secondary),
+                                                    );
                                                 });
-                                            });
-                                            ui.add_space(8.0);
-                                            if self.daftar_folder.is_empty() {
-                                                ui.label(egui::RichText::new("Belum ada folder musik.").size(12.0).color(pal.text_secondary));
-                                            } else {
-                                                let mut rm_idx: Option<usize> = None;
-                                                for (fi, f) in self.daftar_folder.iter().enumerate() {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(format!("📂 {}", f.display())).size(12.0).color(pal.text_primary));
-                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            if ui.small_button("Hapus").clicked() {
-                                                                rm_idx = Some(fi);
-                                                            }
-                                                        });
-                                                    });
-                                                }
-                                                if let Some(fi) = rm_idx {
-                                                    self.daftar_folder.remove(fi);
-                                                    self.simpan_config();
-                                                    self.mulai_scan_async(ctx);
-                                                }
-                                            }
-                                            ui.add_space(8.0);
-                                            ui.separator();
-                                            ui.add_space(8.0);
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            egui::RichText::new("Bersihkan Cache Thumbnail")
-                                                                .size(11.5)
-                                                                .color(pal.text_primary),
-                                                        )
-                                                        .fill(pal.glass_pill)
-                                                        .rounding(egui::Rounding::same(10.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.thumb_cache.clear();
-                                                    self.show_notice("Cache thumbnail dibersihkan.".to_string(), now_time);
-                                                }
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "Total: {} lagu • {} Hi-Res • {} SQ",
-                                                        self.playlist.len(),
-                                                        self.hires_total,
-                                                        self.sq_total
-                                                    ))
-                                                    .size(11.5)
-                                                    .color(pal.text_secondary),
-                                                );
                                             });
                                         });
                                 }
@@ -8991,51 +9531,78 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new("SUMBER LIRIK, COVER & METADATA ONLINE")
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "SUMBER LIRIK, COVER & METADATA ONLINE",
+                                                    )
                                                     .strong()
                                                     .size(11.0)
                                                     .color(pal.text_muted),
-                                            );
-                                            ui.add_space(8.0);
-                                            ui.label(egui::RichText::new("• Cover Album & Metadata Online: Apple iTunes Search API (hingga 1000×1000 px, pilih manual).").size(12.0).color(pal.text_primary));
-                                            ui.label(egui::RichText::new("• Lirik Tersinkron & Embedded: LRCLIB API (pilih manual, ditanamkan langsung ke tag file lagu).").size(12.0).color(pal.text_primary));
-                                            ui.add_space(10.0);
-                                            if let Some(idx) = self.index_aktif {
-                                                ui.horizontal(|ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new("🏷 Edit Tag & Cover Lagu Aktif")
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "• Cover Album & Metadata Online: Apple iTunes Search API (hingga 1000×1000 px, pilih manual).",
+                                                    )
+                                                    .size(12.0)
+                                                    .color(pal.text_primary),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "• Lirik Tersinkron & Embedded: LRCLIB API (pilih manual, ditanamkan langsung ke tag file lagu).",
+                                                    )
+                                                    .size(12.0)
+                                                    .color(pal.text_primary),
+                                                );
+                                                ui.add_space(10.0);
+                                                if let Some(idx) = self.index_aktif {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "🏷 Edit Tag & Cover Lagu Aktif",
+                                                                    )
                                                                     .strong()
                                                                     .size(11.5)
                                                                     .color(pal.text_on_accent),
+                                                                )
+                                                                .fill(acc)
+                                                                .rounding(egui::Rounding::same(10.0)),
                                                             )
-                                                            .fill(acc)
-                                                            .rounding(egui::Rounding::same(10.0)),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.open_tag_editor(idx);
-                                                    }
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new("🔍 Cari & Tanamkan Lirik Lagu Aktif")
+                                                            .clicked()
+                                                        {
+                                                            self.open_tag_editor(idx);
+                                                        }
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "🔍 Cari & Tanamkan Lirik Lagu Aktif",
+                                                                    )
                                                                     .size(11.5)
                                                                     .color(acc_txt),
+                                                                )
+                                                                .fill(pal.glass_pill)
+                                                                .rounding(egui::Rounding::same(10.0)),
                                                             )
-                                                            .fill(pal.glass_pill)
-                                                            .rounding(egui::Rounding::same(10.0)),
+                                                            .clicked()
+                                                        {
+                                                            self.trigger_lrclib_fetch(ctx, now_time);
+                                                        }
+                                                    });
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Putar lagu terlebih dahulu untuk mengedit tag/lirik lagu aktif.",
                                                         )
-                                                        .clicked()
-                                                    {
-                                                        self.trigger_lrclib_fetch(ctx, now_time);
-                                                    }
-                                                });
-                                            } else {
-                                                ui.label(egui::RichText::new("Putar lagu terlebih dahulu untuk mengedit tag/lirik lagu aktif.").size(11.5).color(pal.text_muted));
-                                            }
+                                                        .size(11.5)
+                                                        .color(pal.text_muted),
+                                                    );
+                                                }
+                                            });
                                         });
                                 }
                                 _ => {
@@ -9046,43 +9613,80 @@ impl RampApp {
                                         .rounding(egui::Rounding::same(14.0))
                                         .inner_margin(egui::Margin::same(14.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new("RAMP — RUST AUDIOPHILE MUSIC PLAYER v0.1.3")
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "RAMP — RUST AUDIOPHILE MUSIC PLAYER v0.1.3",
+                                                    )
                                                     .strong()
-                                                    .size(12.0)
+                                                    .size(12.5)
                                                     .color(acc_txt),
-                                            );
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                egui::RichText::new(format!("File Konfigurasi: {}", config_file_path().display()))
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Audio Engine: Symphonia + Rodio + 10-Band RBJ Biquad DSP",
+                                                    )
                                                     .size(11.5)
+                                                    .color(pal.text_primary),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "File Konfigurasi: {}",
+                                                        config_file_path().display()
+                                                    ))
+                                                    .size(11.0)
                                                     .color(pal.text_secondary),
-                                            );
-                                            ui.add_space(10.0);
-                                            ui.label(egui::RichText::new("PINTASAN KEYBOARD").strong().size(11.0).color(pal.text_muted));
-                                            ui.add_space(6.0);
-                                            for (k, d) in [
-                                                ("Space", "Putar / Jeda"),
-                                                ("Left / Right", "Mundur / Maju 5 detik"),
-                                                ("Shift + Left / Right", "Lagu Sebelumnya / Berikutnya"),
-                                                ("Up / Down / M", "Volume ±2 step / Mute"),
-                                                ("E / Q / F / T", "Equalizer / Antrean / Favorit / Tema Gelap-Terang"),
-                                                ("Ctrl + F / Ctrl + M", "Cari Pustaka / Mode Mini Player"),
-                                                ("Ctrl + Scroll", "Zoom kepadatan tampilan 6 tingkat"),
-                                                ("1 / 2 / 3 / 4", "Cover / Vinyl / VU Meter / Lirik & Info"),
-                                            ] {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(format!("{:<20}", k)).monospace().size(11.5).color(acc_txt));
-                                                    ui.label(egui::RichText::new(d).size(11.5).color(pal.text_primary));
-                                                });
-                                            }
+                                                );
+                                                ui.add_space(10.0);
+                                                ui.label(
+                                                    egui::RichText::new("PINTASAN KEYBOARD")
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
+                                                );
+                                                ui.add_space(6.0);
+                                                for (k, d) in [
+                                                    ("Space", "Putar / Jeda"),
+                                                    ("Left / Right", "Mundur / Maju 5 detik"),
+                                                    ("Shift + Left / Right", "Lagu Sebelumnya / Berikutnya"),
+                                                    ("Up / Down / M", "Volume ±2 step / Mute"),
+                                                    ("E / Q / F / T", "Equalizer / Antrean / Favorit / Tema"),
+                                                    ("Ctrl + F / Ctrl + M", "Cari Pustaka / Mode Mini Player"),
+                                                    ("Ctrl + Scroll", "Zoom kepadatan tampilan 6 tingkat"),
+                                                    ("1 / 2 / 3 / 4", "Cover / Vinyl / VU Meter / Lirik & Info"),
+                                                    ("A-B (Transport)", "Tandai A, B, lalu ulang segmen"),
+                                                    ("Speed (Transport)", "Kecepatan putar 0.5× – 2.0×"),
+                                                    ("System Tray", "Buka, Play/Pause, Next/Prev, Mini, Keluar"),
+                                                ] {
+                                                    ui.horizontal(|ui| {
+                                                        ui.allocate_ui(
+                                                            egui::vec2(170.0, 18.0),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    egui::RichText::new(k)
+                                                                        .monospace()
+                                                                        .size(11.5)
+                                                                        .color(acc_txt),
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.label(
+                                                            egui::RichText::new(d)
+                                                                .size(11.5)
+                                                                .color(pal.text_primary),
+                                                        );
+                                                    });
+                                                }
+                                            });
                                         });
                                 }
                             }
                         });
-                });
-            },
-        );
+                },
+            );
+        });
     }
 
     fn render_folder_tree_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &ThemePalette) {
@@ -9231,7 +9835,11 @@ impl RampApp {
                     if resp.hovered() { pal.glass_card_hover } else { pal.glass_card },
                     egui::Stroke::new(1.0_f32, pal.glass_border),
                 );
-                ui.painter().text(
+                let folder_clip = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 10.0, rect.top()),
+                    egui::pos2((rect.right() - 88.0).max(rect.left() + 60.0), rect.bottom()),
+                );
+                ui.painter().with_clip_rect(folder_clip).text(
                     egui::pos2(rect.left() + 12.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     format!("📁  {}", name),
@@ -9245,6 +9853,9 @@ impl RampApp {
                     egui::FontId::proportional(11.5),
                     pal.text_secondary,
                 );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if resp.clicked() {
                     self.folder_tree_dir = Some(sub.clone());
                 }
@@ -9276,7 +9887,11 @@ impl RampApp {
                             if is_curr { self.accent.border_tint(pal.mode) } else { pal.glass_divider },
                         ),
                     );
-                    ui.painter().text(
+                    let track_clip = egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + 10.0, rect.top()),
+                        egui::pos2((rect.right() - 108.0).max(rect.left() + 60.0), rect.bottom()),
+                    );
+                    ui.painter().with_clip_rect(track_clip).text(
                         egui::pos2(rect.left() + 12.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         if is_curr {
@@ -9287,6 +9902,9 @@ impl RampApp {
                         egui::FontId::proportional(12.5),
                         if is_curr { acc_txt } else { pal.text_primary },
                     );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let q_lbl = match t.quality {
                         QualityTier::HiRes => "HI-RES",
                         QualityTier::Lossless => "SQ",
@@ -9785,7 +10403,14 @@ impl eframe::App for RampApp {
             }
         } else if any_animating {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.scan_rx.is_some() || self.art_rx.is_some() {
+        } else if self.scan_rx.is_some()
+            || self.art_rx.is_some()
+            || self.lrc_rx.is_some()
+            || self
+                .tag_editor
+                .as_ref()
+                .is_some_and(|e| e.cover_rx.is_some() || e.meta_rx.is_some())
+        {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 

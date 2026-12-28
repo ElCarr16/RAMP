@@ -487,6 +487,7 @@ pub struct MeterSource {
 
     ch_cursor: usize,
     frame_count: usize,
+    fade_enabled: bool,
     fade_gain: f32,
     fade_step: f32,
     sum_sq_l: f32,
@@ -498,7 +499,20 @@ pub struct MeterSource {
 }
 
 impl MeterSource {
+    #[cfg(test)]
     pub fn new<S>(inner: S, meter: AudioMeter, dsp_handle: DspHandle) -> Self
+    where
+        S: Source<Item = i16> + Send + 'static,
+    {
+        Self::new_with_fade(inner, meter, dsp_handle, true)
+    }
+
+    pub fn new_with_fade<S>(
+        inner: S,
+        meter: AudioMeter,
+        dsp_handle: DspHandle,
+        fade_enabled: bool,
+    ) -> Self
     where
         S: Source<Item = i16> + Send + 'static,
     {
@@ -628,7 +642,8 @@ impl MeterSource {
             total_duration,
             ch_cursor: 0,
             frame_count: 0,
-            fade_gain: 0.0,
+            fade_enabled,
+            fade_gain: if fade_enabled { 0.0 } else { 1.0 },
             fade_step,
             sum_sq_l: 0.0,
             sum_sq_r: 0.0,
@@ -826,7 +841,7 @@ impl Source for MeterSource {
         self.finished = false;
         self.ch_cursor = 0;
         self.frame_count = 0;
-        self.fade_gain = 0.0;
+        self.fade_gain = if self.fade_enabled { 0.0 } else { 1.0 };
         self.sum_sq_l = 0.0;
         self.sum_sq_r = 0.0;
         self.peak_l = 0.0;
@@ -1005,5 +1020,23 @@ mod tests {
 
         drop(metered);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn buffered_meter_source_disables_fade_when_flag_false() {
+        let input: Vec<i16> = (0..1024).map(|i| ((i * 37) % 20000 - 10000) as i16).collect();
+        let src = SamplesBuffer::new(2, 44100, input.clone());
+        let meter = AudioMeter::new();
+        let dsp = DspHandle::new(DspConfig::default());
+        let mut metered = MeterSource::new_with_fade(src, meter, dsp, false);
+
+        assert_eq!(metered.next().expect("first sample"), input[0]);
+        assert_eq!(metered.next().expect("second sample"), input[1]);
+
+        metered
+            .try_seek(Duration::from_millis(5))
+            .expect("seek should succeed");
+        let after = metered.next().expect("sample after seek");
+        assert_ne!(after, 0, "first sample after seek must not be muted when fade disabled");
     }
 }
