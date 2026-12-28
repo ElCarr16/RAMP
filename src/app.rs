@@ -1254,12 +1254,16 @@ impl RampApp {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.add(
+                                let te = ui.add(
                                     egui::TextEdit::singleline(&mut self.playlist_search)
                                         .frame(false)
                                         .hint_text("Cari playlist...")
                                         .desired_width(148.0),
                                 );
+                                if self.focus_search_next {
+                                    te.request_focus();
+                                    self.focus_search_next = false;
+                                }
                                 if !self.playlist_search.is_empty()
                                     && ui
                                         .add(
@@ -1878,6 +1882,39 @@ impl RampApp {
                                     .truncate(),
                                 );
 
+                                resp.context_menu(|ui| {
+                                    ui.set_min_width(172.0);
+                                    if matched > 0 {
+                                        if ui.button("▶  Putar Playlist").clicked() {
+                                            quick_play_idx = Some(pl_idx);
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                    }
+                                    if ui
+                                        .button(if is_pinned {
+                                            "☆  Lepas Sematan"
+                                        } else {
+                                            "★  Sematkan di Atas"
+                                        })
+                                        .clicked()
+                                    {
+                                        toggle_pin_idx = Some(pl_idx);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .button(
+                                            egui::RichText::new("🗑  Hapus Playlist")
+                                                .color(pal.danger_red),
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_idx = Some(pl_idx);
+                                        ui.close_menu();
+                                    }
+                                });
+
                                 if del_clicked {
                                     delete_idx = Some(pl_idx);
                                 } else if !overlay_clicked && resp.clicked() {
@@ -2091,6 +2128,82 @@ impl RampApp {
         );
 
         ui.add_space(SPACE_SM);
+
+        // === TOOLBAR PENCARIAN & ZOOM POWERAMP (KONSISTEN DENGAN SEMUA LAGU / FAVORIT) ===
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 34.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_SM;
+                let search_box_w = (ui.available_width() - 144.0).max(140.0);
+                egui::Frame::none()
+                    .fill(pal.glass_pill)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                    .rounding(egui::Rounding::same(17.0))
+                    .inner_margin(egui::Margin::symmetric(14.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.allocate_ui(egui::vec2(search_box_w - 28.0, 20.0), |ui| {
+                            ui.horizontal_centered(|ui| {
+                                let clear_w = if self.cari.is_empty() { 0.0 } else { 20.0 };
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut self.cari)
+                                        .frame(false)
+                                        .hint_text("Cari judul, artis, album di playlist ini... (Ctrl+F)")
+                                        .desired_width((ui.available_width() - clear_w).max(90.0)),
+                                );
+                                if self.focus_search_next {
+                                    te.request_focus();
+                                    self.focus_search_next = false;
+                                }
+                                if !self.cari.is_empty()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("x").color(pal.text_secondary),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                {
+                                    self.cari.clear();
+                                }
+                            });
+                        });
+                    });
+
+                if let Some(new_view) =
+                    ramp_view_mode_control(ui, self.list_view_mode, self.accent, &pal)
+                {
+                    self.set_list_view_mode(new_view, now);
+                }
+            },
+        );
+
+        ui.add_space(SPACE_SM);
+
+        let pl_q_low = self.cari.trim().to_lowercase();
+        let filtered_entry_indices: Vec<usize> = (0..total_entries)
+            .filter(|&ei| {
+                if pl_q_low.is_empty() {
+                    return true;
+                }
+                if let Some(Some(ti)) = resolved_vec.get(ei) {
+                    if let Some(t) = self.playlist.get(*ti) {
+                        return t.judul_low.contains(&pl_q_low)
+                            || t.artis_low.contains(&pl_q_low)
+                            || t.album_low.contains(&pl_q_low);
+                    }
+                }
+                let ent = &self.user_playlists[pl_idx].entries[ei];
+                ent.judul.to_lowercase().contains(&pl_q_low)
+                    || ent.artis.to_lowercase().contains(&pl_q_low)
+                    || ent.file_name.to_lowercase().contains(&pl_q_low)
+            })
+            .collect();
+        let filtered_playable: Vec<usize> = filtered_entry_indices
+            .iter()
+            .filter_map(|&ei| resolved_vec.get(ei).copied().flatten())
+            .collect();
 
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 28.0),
@@ -2400,9 +2513,62 @@ impl RampApp {
             return;
         }
 
+        if self.list_view_mode != ListViewMode::DetailList {
+            if filtered_playable.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new("Tidak ada lagu yang cocok.")
+                            .size(13.0)
+                            .color(pal.text_secondary),
+                    );
+                });
+                return;
+            }
+            let act = render_poweramp_tracks(
+                ui,
+                self.list_view_mode,
+                self.view_zoom_visual,
+                &filtered_playable,
+                &self.playlist,
+                self.index_aktif,
+                is_playing,
+                &self.favorites,
+                &mut self.thumb_cache,
+                self.accent,
+                pal,
+                now,
+            );
+            if let Some(path) = act.toggle_fav {
+                self.toggle_favorite_path(path);
+            }
+            if let Some(ti) = act.add_to_playlist {
+                self.add_to_playlist_track = Some(ti);
+            }
+            if let Some(ti) = act.play_next {
+                self.queue_play_next(ti, now);
+            }
+            if let Some(ti) = act.add_to_queue {
+                self.queue_append_track(ti, now);
+            }
+            if let Some(p) = act.open_in_explorer {
+                self.open_track_in_explorer(&p, now);
+            }
+            if let Some(ti) = act.edit_tags {
+                self.open_tag_editor(ti);
+            }
+            if let Some(idx) = act.play_track {
+                self.putar_dengan_konteks(ctx, idx, filtered_playable);
+            }
+            return;
+        }
+
         let mut play_idx: Option<usize> = None;
         let mut play_next_idx: Option<usize> = None;
         let mut add_queue_idx: Option<usize> = None;
+        let mut toggle_fav_path: Option<PathBuf> = None;
+        let mut add_to_pl_idx: Option<usize> = None;
+        let mut edit_tag_idx: Option<usize> = None;
+        let mut explorer_path: Option<PathBuf> = None;
         let mut move_to_top: Option<usize> = None;
         let mut move_to_bottom: Option<usize> = None;
         let mut remove_entry: Option<usize> = None;
@@ -2419,14 +2585,17 @@ impl RampApp {
         }
         let drag_src = self.pl_drag_src;
 
+        let visible_len = filtered_entry_indices.len();
+        let allow_drag = pl_q_low.is_empty();
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("ramp_playlist_detail_scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, row_h, total_entries, |ui, range| {
+            .show_rows(ui, row_h, visible_len, |ui, range| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let full_w = (ui.available_width() - 10.0).max(240.0);
 
-                for entry_i in range {
+                for vis_i in range {
+                    let entry_i = filtered_entry_indices[vis_i];
                     let entry = &self.user_playlists[pl_idx].entries[entry_i];
                     let resolved = resolved_vec.get(entry_i).copied().flatten();
                     let active = resolved.is_some() && self.index_aktif == resolved;
@@ -2497,33 +2666,35 @@ impl RampApp {
                     child.spacing_mut().item_spacing.x = SPACE_SM;
 
                     // Pegangan Drag 6-titik (⋮⋮) ala Poweramp & YouTube Music
-                    let (grip_r, grip_resp) =
-                        child.allocate_exact_size(egui::vec2(18.0, 32.0), egui::Sense::drag());
-                    let grip_col = if is_dragged_src || grip_resp.hovered() {
-                        acc_txt
-                    } else if row_hovered {
-                        pal.text_secondary
-                    } else {
-                        pal.text_muted
-                    };
-                    let gc = grip_r.center();
-                    for dy in [-5.0_f32, 0.0, 5.0] {
-                        for dx in [-2.6_f32, 2.6] {
-                            child.painter().circle_filled(
-                                egui::pos2(gc.x + dx, gc.y + dy),
-                                1.35,
-                                grip_col,
-                            );
+                    if allow_drag {
+                        let (grip_r, grip_resp) =
+                            child.allocate_exact_size(egui::vec2(18.0, 32.0), egui::Sense::drag());
+                        let grip_col = if is_dragged_src || grip_resp.hovered() {
+                            acc_txt
+                        } else if row_hovered {
+                            pal.text_secondary
+                        } else {
+                            pal.text_muted
+                        };
+                        let gc = grip_r.center();
+                        for dy in [-5.0_f32, 0.0, 5.0] {
+                            for dx in [-2.6_f32, 2.6] {
+                                child.painter().circle_filled(
+                                    egui::pos2(gc.x + dx, gc.y + dy),
+                                    1.35,
+                                    grip_col,
+                                );
+                            }
                         }
+                        if grip_resp.hovered() && drag_src.is_none() {
+                            child.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                        }
+                        if grip_resp.drag_started() {
+                            self.pl_drag_src = Some(entry_i);
+                            self.pl_track_order_label = "Urutan Kustom";
+                        }
+                        grip_resp.on_hover_text("Seret untuk ubah urutan lagu (Urutan Kustom)");
                     }
-                    if grip_resp.hovered() && drag_src.is_none() {
-                        child.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                    }
-                    if grip_resp.drag_started() {
-                        self.pl_drag_src = Some(entry_i);
-                        self.pl_track_order_label = "Urutan Kustom";
-                    }
-                    grip_resp.on_hover_text("Seret untuk ubah urutan lagu (Urutan Kustom)");
 
                     child.allocate_ui(egui::vec2(22.0, 24.0), |ui| {
                         ui.centered_and_justified(|ui| {
@@ -2568,7 +2739,7 @@ impl RampApp {
                         );
                     }
 
-                    let right_controls_w = 132.0;
+                    let right_controls_w = 186.0;
                     let title_w = (child.available_width() - right_controls_w).max(80.0);
 
                     child.allocate_ui_with_layout(
@@ -2668,18 +2839,41 @@ impl RampApp {
                             &dots_resp,
                             egui::PopupCloseBehavior::CloseOnClick,
                             |ui| {
-                                ui.set_min_width(176.0);
+                                ui.set_min_width(196.0);
                                 if let Some(ti) = resolved {
-                                    if ui.button("▶  Putar Sekarang").clicked() {
-                                        play_idx = Some(ti);
+                                    if let Some(t) = self.playlist.get(ti) {
+                                        let is_fav_menu = self.favorites.contains(&t.path);
+                                        if ui.button("▶  Putar Sekarang").clicked() {
+                                            play_idx = Some(ti);
+                                        }
+                                        if ui.button("⏭  Putar Berikutnya").clicked() {
+                                            play_next_idx = Some(ti);
+                                        }
+                                        if ui.button("+  Tambah ke Antrean").clicked() {
+                                            add_queue_idx = Some(ti);
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .button(if is_fav_menu {
+                                                "♥  Hapus dari Favorit"
+                                            } else {
+                                                "♡  Tambah ke Favorit"
+                                            })
+                                            .clicked()
+                                        {
+                                            toggle_fav_path = Some(t.path.clone());
+                                        }
+                                        if ui.button("⊕  Tambah ke Playlist Lain...").clicked() {
+                                            add_to_pl_idx = Some(ti);
+                                        }
+                                        if ui.button("🏷  Edit Tag & Cover...").clicked() {
+                                            edit_tag_idx = Some(ti);
+                                        }
+                                        if ui.button("📂  Buka di File Explorer").clicked() {
+                                            explorer_path = Some(t.path.clone());
+                                        }
+                                        ui.separator();
                                     }
-                                    if ui.button("⏭  Putar Berikutnya").clicked() {
-                                        play_next_idx = Some(ti);
-                                    }
-                                    if ui.button("+  Tambah ke Antrean").clicked() {
-                                        add_queue_idx = Some(ti);
-                                    }
-                                    ui.separator();
                                 }
                                 if entry_i > 0 && ui.button("⤒  Pindah ke Paling Atas").clicked() {
                                     move_to_top = Some(entry_i);
@@ -2704,6 +2898,45 @@ impl RampApp {
 
                         if let Some(ti) = resolved {
                             if let Some(t) = self.playlist.get(ti) {
+                                let is_fav_row = self.favorites.contains(&t.path);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("+")
+                                                .size(13.0)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Tambah ke playlist lain")
+                                    .clicked()
+                                {
+                                    action_btn_clicked = true;
+                                    add_to_pl_idx = Some(ti);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(if is_fav_row { "♥" } else { "♡" })
+                                                .size(12.5)
+                                                .color(if is_fav_row {
+                                                    acc_txt
+                                                } else {
+                                                    pal.text_muted
+                                                }),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(if is_fav_row {
+                                        "Hapus dari Favorit"
+                                    } else {
+                                        "Tambah ke Favorit"
+                                    })
+                                    .clicked()
+                                {
+                                    action_btn_clicked = true;
+                                    toggle_fav_path = Some(t.path.clone());
+                                }
                                 ui.label(
                                     egui::RichText::new(&t.durasi_str)
                                         .monospace()
@@ -2715,23 +2948,50 @@ impl RampApp {
                         }
                     });
 
-                    // Dukungan klik kanan langsung pada baris lagu (gaya desktop / Poweramp)
+                    // Dukungan klik kanan langsung pada baris lagu (konsisten dengan Semua Lagu / Favorit)
                     resp.context_menu(|ui| {
-                        ui.set_min_width(176.0);
+                        ui.set_min_width(196.0);
                         if let Some(ti) = resolved {
-                            if ui.button("▶  Putar Sekarang").clicked() {
-                                play_idx = Some(ti);
-                                ui.close_menu();
+                            if let Some(t) = self.playlist.get(ti) {
+                                let is_fav_menu = self.favorites.contains(&t.path);
+                                if ui.button("▶  Putar Sekarang").clicked() {
+                                    play_idx = Some(ti);
+                                    ui.close_menu();
+                                }
+                                if ui.button("⏭  Putar Berikutnya").clicked() {
+                                    play_next_idx = Some(ti);
+                                    ui.close_menu();
+                                }
+                                if ui.button("+  Tambah ke Antrean").clicked() {
+                                    add_queue_idx = Some(ti);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui
+                                    .button(if is_fav_menu {
+                                        "♥  Hapus dari Favorit"
+                                    } else {
+                                        "♡  Tambah ke Favorit"
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_fav_path = Some(t.path.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("⊕  Tambah ke Playlist Lain...").clicked() {
+                                    add_to_pl_idx = Some(ti);
+                                    ui.close_menu();
+                                }
+                                if ui.button("🏷  Edit Tag & Cover...").clicked() {
+                                    edit_tag_idx = Some(ti);
+                                    ui.close_menu();
+                                }
+                                if ui.button("📂  Buka di File Explorer").clicked() {
+                                    explorer_path = Some(t.path.clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
                             }
-                            if ui.button("⏭  Putar Berikutnya").clicked() {
-                                play_next_idx = Some(ti);
-                                ui.close_menu();
-                            }
-                            if ui.button("+  Tambah ke Antrean").clicked() {
-                                add_queue_idx = Some(ti);
-                                ui.close_menu();
-                            }
-                            ui.separator();
                         }
                         if entry_i > 0 && ui.button("⤒  Pindah ke Paling Atas").clicked() {
                             move_to_top = Some(entry_i);
@@ -2833,6 +3093,18 @@ impl RampApp {
             }
         }
 
+        if let Some(p) = toggle_fav_path {
+            self.toggle_favorite_path(p);
+        }
+        if let Some(ti) = add_to_pl_idx {
+            self.add_to_playlist_track = Some(ti);
+        }
+        if let Some(ti) = edit_tag_idx {
+            self.open_tag_editor(ti);
+        }
+        if let Some(p) = explorer_path {
+            self.open_track_in_explorer(&p, now);
+        }
         if let Some(i) = move_to_top {
             if i > 0 && i < self.user_playlists[pl_idx].entries.len() {
                 let item = self.user_playlists[pl_idx].entries.remove(i);
@@ -10482,7 +10754,7 @@ impl eframe::App for RampApp {
                 });
                 paint_glass_specular_top(ui.painter(), main_resp.response.rect, PANEL_RADIUS, &pal);
                 if self.tab_aktif != NavTab::NowPlaying
-                    && self.tab_aktif != NavTab::Playlist
+                    && (self.tab_aktif != NavTab::Playlist || self.selected_playlist.is_some())
                     && self.zoom_toast_alpha > 0.01
                 {
                     paint_zoom_toast(
