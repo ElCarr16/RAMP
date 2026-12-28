@@ -8,6 +8,7 @@ mod library_views;
 mod lyrics;
 mod media_controls;
 mod models;
+mod online_lookup;
 mod playlist;
 mod theme;
 mod tray;

@@ -605,6 +605,7 @@ pub fn save_track_tags(
     year: Option<u32>,
     track_number: Option<u32>,
     new_cover_path: Option<&Path>,
+    new_cover_bytes: Option<&[u8]>,
 ) -> Result<Track, String> {
     use lofty::config::WriteOptions;
     use lofty::picture::{MimeType, Picture, PictureType};
@@ -633,7 +634,16 @@ pub fn save_track_tags(
         if let Some(tn) = track_number {
             tag.set_track(tn);
         }
-        if let Some(cover_p) = new_cover_path {
+        if let Some(raw_bytes) = new_cover_bytes {
+            let pic = Picture::new_unchecked(
+                PictureType::CoverFront,
+                Some(MimeType::Jpeg),
+                None,
+                raw_bytes.to_vec(),
+            );
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(pic);
+        } else if let Some(cover_p) = new_cover_path {
             let bytes =
                 fs::read(cover_p).map_err(|e| format!("Gagal membaca gambar cover: {e}"))?;
             let ext = cover_p

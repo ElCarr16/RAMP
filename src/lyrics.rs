@@ -1,4 +1,5 @@
 use eframe::egui;
+use lofty::file::AudioFile;
 use lofty::prelude::{ItemKey, TaggedFileExt};
 use lofty::probe::Probe;
 use serde::Deserialize;
@@ -116,7 +117,7 @@ pub fn load_lyrics_for_track(audio_path: &Path) -> LyricsData {
     LyricsData::default()
 }
 
-fn parse_lyrics_text(raw: &str, source: &str) -> LyricsData {
+pub fn parse_lyrics_text(raw: &str, source: &str) -> LyricsData {
     let mut synced_lines: Vec<LyricLine> = Vec::new();
     let mut plain_lines: Vec<LyricLine> = Vec::new();
     let mut offset_sec: f32 = 0.0;
@@ -266,31 +267,69 @@ fn parse_lrc_timestamp(tag: &str) -> Option<f32> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LrcLibRecord {
-    synced_lyrics: Option<String>,
-    plain_lyrics: Option<String>,
+pub struct LrcCandidate {
+    #[serde(default)]
+    pub track_name: String,
+    #[serde(default)]
+    pub artist_name: String,
+    #[serde(default)]
+    pub album_name: String,
+    #[serde(default)]
+    pub duration: f64,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
 }
 
-pub struct LrcFetchResult {
+impl LrcCandidate {
+    pub fn is_synced(&self) -> bool {
+        self.synced_lyrics
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn raw_best_text(&self) -> Option<&str> {
+        self.synced_lyrics
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.plain_lyrics
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    pub fn preview_lines(&self) -> String {
+        let Some(raw) = self.raw_best_text() else {
+            return String::new();
+        };
+        let parsed = parse_lyrics_text(raw, "Preview");
+        parsed
+            .lines
+            .iter()
+            .take(3)
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
+
+pub struct LrcSearchResult {
     pub path: PathBuf,
-    pub result: Result<LyricsData, String>,
+    pub result: Result<Vec<LrcCandidate>, String>,
 }
 
-/// Mengambil lirik tersinkron otomatis dari `lrclib.net` di background thread dan menyimpannya sebagai file `.lrc` lokal
-pub fn spawn_lrclib_fetch(
+/// Mencari kandidat lirik di `lrclib.net` agar pengguna dapat memilih manual sebelum ditanamkan ke lagu
+pub fn spawn_lrclib_search(
     audio_path: PathBuf,
-    title: String,
-    artist: String,
-    album: String,
-    duration_secs: u64,
+    query: String,
     ctx: egui::Context,
-) -> Receiver<LrcFetchResult> {
+) -> Receiver<LrcSearchResult> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let res = fetch_lrclib_blocking(&audio_path, &title, &artist, &album, duration_secs);
-        let _ = tx.send(LrcFetchResult {
+        let res = search_lrclib_blocking(&query);
+        let _ = tx.send(LrcSearchResult {
             path: audio_path,
             result: res,
         });
@@ -299,93 +338,62 @@ pub fn spawn_lrclib_fetch(
     rx
 }
 
-fn fetch_lrclib_blocking(
-    audio_path: &Path,
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration_secs: u64,
-) -> Result<LyricsData, String> {
+fn search_lrclib_blocking(query: &str) -> Result<Vec<LrcCandidate>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Kata kunci pencarian lirik kosong.".to_string());
+    }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
         .timeout(Duration::from_secs(12))
-        .user_agent("RAMP/0.1.2 (https://github.com/ElCarr16/RAMP)")
+        .user_agent("RAMP/0.1.3 (https://github.com/ElCarr16/RAMP)")
         .build();
 
-    let clean_artist = if artist == "Unknown Artist" { "" } else { artist };
-    let clean_album = if album == "Unknown Album" { "" } else { album };
+    let resp = agent
+        .get("https://lrclib.net/api/search")
+        .query("q", q)
+        .call()
+        .map_err(|e| format!("Gagal menghubungi LRCLIB: {e}"))?;
 
-    // 1. Coba pencocokan persis via /api/get
-    let mut picked: Option<LrcLibRecord> = None;
-    let mut req = agent
-        .get("https://lrclib.net/api/get")
-        .query("track_name", title)
-        .query("artist_name", clean_artist);
-    if !clean_album.is_empty() {
-        req = req.query("album_name", clean_album);
-    }
-    if duration_secs > 0 {
-        req = req.query("duration", &duration_secs.to_string());
-    }
-    if let Ok(resp) = req.call() {
-        if let Ok(body) = resp.into_string() {
-            if let Ok(rec) = serde_json::from_str::<LrcLibRecord>(&body) {
-                if rec.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || rec.plain_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
-                {
-                    picked = Some(rec);
-                }
-            }
-        }
-    }
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Gagal membaca respons LRCLIB: {e}"))?;
+    let mut list: Vec<LrcCandidate> =
+        serde_json::from_str(&body).map_err(|e| format!("Format respons LRCLIB tidak valid: {e}"))?;
 
-    // 2. Fallback via /api/search jika belum ketemu yang tersinkron
-    let needs_search = picked
-        .as_ref()
-        .and_then(|r| r.synced_lyrics.as_deref())
-        .is_none_or(|s| s.trim().is_empty());
-    if needs_search {
-        let mut s_req = agent
-            .get("https://lrclib.net/api/search")
-            .query("track_name", title);
-        if !clean_artist.is_empty() {
-            s_req = s_req.query("artist_name", clean_artist);
-        }
-        if let Ok(resp) = s_req.call() {
-            if let Ok(body) = resp.into_string() {
-                if let Ok(list) = serde_json::from_str::<Vec<LrcLibRecord>>(&body) {
-                    if let Some(best) = list
-                        .into_iter()
-                        .find(|r| r.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()))
-                    {
-                        picked = Some(best);
-                    }
-                }
-            }
-        }
+    list.retain(|c| c.raw_best_text().is_some());
+    // Prioritaskan lirik tersinkron [LRC] lebih dulu
+    list.sort_by(|a, b| b.is_synced().cmp(&a.is_synced()));
+
+    if list.is_empty() {
+        return Err("Tidak ada lirik yang ditemukan di LRCLIB.".to_string());
+    }
+    Ok(list)
+}
+
+/// Menanamkan (embed) lirik `.lrc` atau teks langsung ke dalam tag metadata file audio
+pub fn embed_lyrics_to_track(audio_path: &Path, raw_lyrics: &str) -> Result<(), String> {
+    use lofty::config::WriteOptions;
+    use lofty::tag::Tag;
+
+    let mut tagged_file = Probe::open(audio_path)
+        .map_err(|e| format!("Gagal membuka file audio: {e}"))?
+        .read()
+        .map_err(|e| format!("Gagal membaca tag file audio: {e}"))?;
+
+    let tag_type = tagged_file.primary_tag_type();
+    if tagged_file.primary_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(tag_type));
     }
 
-    let rec = picked.ok_or_else(|| "Lirik tidak ditemukan di LRCLIB.".to_string())?;
-    let (raw_text, is_synced_raw) = if let Some(synced) = rec
-        .synced_lyrics
-        .filter(|s| !s.trim().is_empty())
-    {
-        (synced, true)
-    } else if let Some(plain) = rec.plain_lyrics.filter(|s| !s.trim().is_empty()) {
-        (plain, false)
-    } else {
-        return Err("Lirik kosong di LRCLIB.".to_string());
-    };
-
-    let parsed = parse_lyrics_text(&raw_text, "LRCLIB (.LRC)");
-    if parsed.is_empty() {
-        return Err("Format lirik dari LRCLIB tidak valid.".to_string());
+    if let Some(tag) = tagged_file.primary_tag_mut() {
+        tag.remove_key(&ItemKey::Lyrics);
+        tag.insert_text(ItemKey::Lyrics, raw_lyrics.to_string());
     }
 
-    if is_synced_raw {
-        let lrc_path = audio_path.with_extension("lrc");
-        let _ = fs::write(&lrc_path, &raw_text);
-    }
+    tagged_file
+        .save_to_path(audio_path, WriteOptions::default())
+        .map_err(|e| format!("Gagal menanamkan lirik ke file audio: {e}"))?;
 
-    Ok(parsed)
+    Ok(())
 }
