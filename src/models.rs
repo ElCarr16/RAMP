@@ -291,6 +291,8 @@ pub struct Config {
     pub auto_watch_folders: bool,
     pub listenbrainz_enabled: bool,
     pub listenbrainz_token: String,
+    #[serde(default)]
+    pub lyrics_offsets: HashMap<PathBuf, f32>,
 }
 
 impl Default for Config {
@@ -327,6 +329,7 @@ impl Default for Config {
             auto_watch_folders: true,
             listenbrainz_enabled: false,
             listenbrainz_token: String::new(),
+            lyrics_offsets: HashMap::new(),
         }
     }
 }

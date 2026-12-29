@@ -158,6 +158,7 @@ pub enum AccentTheme {
     Gold,
     Emerald,
     Crimson,
+    Custom([u8; 3]),
 }
 
 impl Default for AccentTheme {
@@ -168,28 +169,39 @@ impl Default for AccentTheme {
 
 impl AccentTheme {
     pub fn primary(&self) -> egui::Color32 {
-        match self {
+        match *self {
             AccentTheme::Cyan => egui::Color32::from_rgb(0, 184, 245),
             AccentTheme::Gold => egui::Color32::from_rgb(224, 168, 48),
             AccentTheme::Emerald => egui::Color32::from_rgb(26, 198, 136),
             AccentTheme::Crimson => egui::Color32::from_rgb(236, 72, 104),
+            AccentTheme::Custom([r, g, b]) => egui::Color32::from_rgb(r, g, b),
         }
     }
 
     /// Warna teks/ikon aksen yang disesuaikan kontrasnya untuk Dark maupun Light mode
     pub fn text_accent(&self, mode: ThemeMode) -> egui::Color32 {
         match mode {
-            ThemeMode::Dark => match self {
+            ThemeMode::Dark => match *self {
                 AccentTheme::Cyan => egui::Color32::from_rgb(104, 224, 255),
                 AccentTheme::Gold => egui::Color32::from_rgb(252, 218, 128),
                 AccentTheme::Emerald => egui::Color32::from_rgb(106, 240, 190),
                 AccentTheme::Crimson => egui::Color32::from_rgb(255, 134, 156),
+                AccentTheme::Custom([r, g, b]) => egui::Color32::from_rgb(
+                    r.saturating_add(((255 - r) as f32 * 0.35) as u8),
+                    g.saturating_add(((255 - g) as f32 * 0.35) as u8),
+                    b.saturating_add(((255 - b) as f32 * 0.35) as u8),
+                ),
             },
-            ThemeMode::Light => match self {
+            ThemeMode::Light => match *self {
                 AccentTheme::Cyan => egui::Color32::from_rgb(2, 132, 199),
                 AccentTheme::Gold => egui::Color32::from_rgb(180, 118, 8),
                 AccentTheme::Emerald => egui::Color32::from_rgb(5, 150, 105),
                 AccentTheme::Crimson => egui::Color32::from_rgb(218, 30, 72),
+                AccentTheme::Custom([r, g, b]) => egui::Color32::from_rgb(
+                    (r as f32 * 0.72) as u8,
+                    (g as f32 * 0.72) as u8,
+                    (b as f32 * 0.72) as u8,
+                ),
             },
         }
     }
@@ -202,11 +214,16 @@ impl AccentTheme {
     }
 
     pub fn secondary_orb(&self) -> egui::Color32 {
-        match self {
+        match *self {
             AccentTheme::Cyan => egui::Color32::from_rgb(112, 72, 245),
             AccentTheme::Gold => egui::Color32::from_rgb(198, 92, 68),
             AccentTheme::Emerald => egui::Color32::from_rgb(38, 132, 235),
             AccentTheme::Crimson => egui::Color32::from_rgb(138, 66, 232),
+            AccentTheme::Custom([r, g, b]) => egui::Color32::from_rgb(
+                b.saturating_add(32),
+                r.saturating_add(24),
+                g.saturating_add(48),
+            ),
         }
     }
 
@@ -234,6 +251,7 @@ impl AccentTheme {
             AccentTheme::Gold => "Amber Gold",
             AccentTheme::Emerald => "Emerald",
             AccentTheme::Crimson => "Studio Red",
+            AccentTheme::Custom(_) => "Custom",
         }
     }
 

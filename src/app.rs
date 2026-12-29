@@ -138,6 +138,7 @@ pub struct RampApp {
     lyrics_scroll_y: f32,
     lyrics_target_y: f32,
     lyrics_manual_until: f64,
+    lyrics_offsets: HashMap<PathBuf, f32>,
     lyric_anim_active: Option<usize>,
     lyric_anim_prev: Option<usize>,
     lyric_slide_t: f32,
@@ -382,6 +383,7 @@ impl RampApp {
             lyrics_scroll_y: 0.0,
             lyrics_target_y: 0.0,
             lyrics_manual_until: 0.0,
+            lyrics_offsets: cfg.lyrics_offsets,
             lyric_anim_active: None,
             lyric_anim_prev: None,
             lyric_slide_t: 1.0,
@@ -566,6 +568,30 @@ impl RampApp {
             auto_watch_folders: self.auto_watch_folders,
             listenbrainz_enabled: self.listenbrainz_enabled,
             listenbrainz_token: self.listenbrainz_token.clone(),
+            lyrics_offsets: self.lyrics_offsets.clone(),
+        }
+    }
+
+    fn current_lyrics_offset(&self) -> f32 {
+        self.index_aktif
+            .and_then(|i| self.playlist.get(i))
+            .and_then(|t| self.lyrics_offsets.get(&t.path).copied())
+            .unwrap_or(0.0)
+    }
+
+    fn set_current_lyrics_offset(&mut self, offset: f32) {
+        if let Some(path) = self
+            .index_aktif
+            .and_then(|i| self.playlist.get(i))
+            .map(|t| t.path.clone())
+        {
+            let clamped = offset.clamp(-30.0, 30.0);
+            if clamped.abs() < 0.01 {
+                self.lyrics_offsets.remove(&path);
+            } else {
+                self.lyrics_offsets.insert(path, clamped);
+            }
+            self.simpan_config();
         }
     }
 
@@ -5473,7 +5499,8 @@ impl RampApp {
         if self.lyrics.is_synced && !self.lyrics.is_empty() && self.index_aktif.is_some() {
             let pos_sec = self
                 .sedang_seek
-                .unwrap_or_else(|| self.sink.get_pos().as_secs_f32());
+                .unwrap_or_else(|| self.sink.get_pos().as_secs_f32())
+                + self.current_lyrics_offset();
             let cur_idx = self.lyrics.active_line_index(pos_sec);
             if cur_idx != self.lyric_anim_active {
                 self.lyric_slide_dir = match (self.lyric_anim_active, cur_idx) {
@@ -5808,7 +5835,8 @@ impl RampApp {
         let is_fav = self.favorites.contains(&track.path);
         let pos_sec = self
             .sedang_seek
-            .unwrap_or_else(|| self.sink.get_pos().as_secs_f32());
+            .unwrap_or_else(|| self.sink.get_pos().as_secs_f32())
+            + self.current_lyrics_offset();
         let active_lyric_idx = self.lyrics.active_line_index(pos_sec);
         let has_synced_lyrics = self.lyrics.is_synced && !self.lyrics.is_empty();
 
@@ -6585,6 +6613,90 @@ impl RampApp {
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                                if self.lyrics.is_synced {
+                                                    let cur_off = self.current_lyrics_offset();
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("+0.5s")
+                                                                    .size(10.0)
+                                                                    .monospace()
+                                                                    .color(pal.text_secondary),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                pal.glass_border,
+                                                            ))
+                                                            .rounding(egui::Rounding::same(8.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            self.language,
+                                                            "Majukan lirik 0.5 detik",
+                                                            "Shift lyrics +0.5s earlier",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.set_current_lyrics_offset(cur_off + 0.5);
+                                                    }
+                                                    let off_txt = if cur_off.abs() < 0.01 {
+                                                        "0.0s".to_string()
+                                                    } else {
+                                                        format!("{:+.1}s", cur_off)
+                                                    };
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(off_txt)
+                                                                    .size(10.0)
+                                                                    .monospace()
+                                                                    .color(if cur_off.abs() >= 0.01 {
+                                                                        acc_txt
+                                                                    } else {
+                                                                        pal.text_muted
+                                                                    }),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                pal.glass_border,
+                                                            ))
+                                                            .rounding(egui::Rounding::same(8.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            self.language,
+                                                            "Reset offset sinkronisasi lirik ke 0.0s",
+                                                            "Reset lyrics sync offset to 0.0s",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.set_current_lyrics_offset(0.0);
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("-0.5s")
+                                                                    .size(10.0)
+                                                                    .monospace()
+                                                                    .color(pal.text_secondary),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0_f32,
+                                                                pal.glass_border,
+                                                            ))
+                                                            .rounding(egui::Rounding::same(8.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            self.language,
+                                                            "Mundurkan lirik 0.5 detik",
+                                                            "Shift lyrics -0.5s later",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.set_current_lyrics_offset(cur_off - 0.5);
+                                                    }
+                                                }
                                                 if self.lyrics.is_synced && !auto_follow {
                                                     if ui
                                                         .add(
@@ -7298,7 +7410,680 @@ impl RampApp {
             }
         }
         if let Some(t) = seek_to_lyric {
-            let _ = self.sink.try_seek(Duration::from_secs_f32(t));
+            let target = (t - self.current_lyrics_offset()).max(0.0);
+            let _ = self.sink.try_seek(Duration::from_secs_f32(target));
+            self.lyrics_manual_until = 0.0;
+        }
+    }
+
+    /// Tampilan Fullscreen khusus ala Spotify: latar adaptif warna cover, lirik besar fokus tengah,
+    /// atau cover album besar + kartu Tentang Artis & Kredit Audio.
+    fn render_fullscreen_spotify_stage(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        is_playing: bool,
+        pal: &ThemePalette,
+    ) {
+        let Some(idx) = self.index_aktif else {
+            return;
+        };
+        let Some(track) = self.playlist.get(idx).cloned() else {
+            return;
+        };
+
+        let time_now = ui.input(|i| i.time);
+        let acc_fill = self.accent.fill_accent(pal.mode);
+        let acc_txt = self.accent.text_accent(pal.mode);
+        let lang = self.language;
+        let full_rect = ui.max_rect();
+
+        // Latar belakang adaptif warna dominan album art ala Spotify
+        let dom = self.art_color_curr.unwrap_or(acc_fill);
+        let (bg_top, bg_bot) = match pal.mode {
+            ThemeMode::Dark => (
+                egui::Color32::from_rgb(
+                    ((dom.r() as f32 * 0.38) + 10.0).min(255.0) as u8,
+                    ((dom.g() as f32 * 0.38) + 12.0).min(255.0) as u8,
+                    ((dom.b() as f32 * 0.38) + 14.0).min(255.0) as u8,
+                ),
+                egui::Color32::from_rgb(
+                    ((dom.r() as f32 * 0.14) + 8.0).min(255.0) as u8,
+                    ((dom.g() as f32 * 0.14) + 9.0).min(255.0) as u8,
+                    ((dom.b() as f32 * 0.14) + 12.0).min(255.0) as u8,
+                ),
+            ),
+            ThemeMode::Light => (
+                egui::Color32::from_rgb(
+                    (235.0 + dom.r() as f32 * 0.08).min(255.0) as u8,
+                    (238.0 + dom.g() as f32 * 0.08).min(255.0) as u8,
+                    (242.0 + dom.b() as f32 * 0.08).min(255.0) as u8,
+                ),
+                pal.bg_base,
+            ),
+        };
+        let mut bg_mesh = egui::Mesh::default();
+        bg_mesh.colored_vertex(full_rect.left_top(), bg_top);
+        bg_mesh.colored_vertex(full_rect.right_top(), bg_top);
+        bg_mesh.colored_vertex(full_rect.right_bottom(), bg_bot);
+        bg_mesh.colored_vertex(full_rect.left_bottom(), bg_bot);
+        bg_mesh.add_triangle(0, 1, 2);
+        bg_mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(bg_mesh));
+
+        let pos_sec = self
+            .sedang_seek
+            .unwrap_or_else(|| self.sink.get_pos().as_secs_f32())
+            + self.current_lyrics_offset();
+        let active_lyric_idx = self.lyrics.active_line_index(pos_sec);
+        let up_next: Option<(usize, Track)> = self
+            .peek_up_next()
+            .and_then(|ni| self.playlist.get(ni).cloned().map(|t| (ni, t)));
+
+        let mut exit_fs = false;
+        let mut seek_to_lyric: Option<f32> = None;
+        let mut play_up_next_idx: Option<usize> = None;
+
+        ui.allocate_ui_with_layout(
+            full_rect.size(),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                // === TOP BAR MINIMALIS ALA SPOTIFY ===
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(24.0, SPACE_MD))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = SPACE_SM;
+                            ui.label(
+                                egui::RichText::new(&track.judul)
+                                    .strong()
+                                    .size(16.0)
+                                    .color(pal.text_primary),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("•  {}", track.artis))
+                                    .size(13.5)
+                                    .color(pal.text_secondary),
+                            );
+                            ramp_quality_badge(ui, track.quality, pal, false);
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if ramp_fullscreen_button(
+                                        ui,
+                                        true,
+                                        self.accent,
+                                        pal,
+                                        lang,
+                                    )
+                                    .on_hover_text(tr(
+                                        lang,
+                                        "Keluar Layar Penuh (F11 / Esc)",
+                                        "Exit Fullscreen (F11 / Esc)",
+                                    ))
+                                    .clicked()
+                                    {
+                                        exit_fs = true;
+                                    }
+
+                                    for mode in NowPlayingMode::ALL.into_iter().rev() {
+                                        let active = self.now_playing_mode == mode;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new(mode.label_lang(lang))
+                                                        .strong()
+                                                        .size(11.5)
+                                                        .color(if active {
+                                                            pal.text_on_accent
+                                                        } else {
+                                                            pal.text_primary
+                                                        }),
+                                                )
+                                                .fill(if active {
+                                                    acc_fill
+                                                } else {
+                                                    egui::Color32::from_rgba_unmultiplied(
+                                                        255, 255, 255, 18,
+                                                    )
+                                                })
+                                                .rounding(egui::Rounding::same(14.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.now_playing_mode = mode;
+                                            self.simpan_config();
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                // === STAGE CONTENT ===
+                match self.now_playing_mode {
+                    NowPlayingMode::Lyrics => {
+                        let avail = ui.available_size();
+                        let col_w = (avail.x - 80.0).clamp(360.0, 860.0);
+                        let side_pad = ((avail.x - col_w) * 0.5).max(SPACE_LG);
+                        let auto_follow =
+                            self.lyrics.is_synced && time_now >= self.lyrics_manual_until;
+
+                        ui.allocate_ui_with_layout(
+                            avail,
+                            egui::Layout::left_to_right(egui::Align::TOP),
+                            |ui| {
+                                ui.add_space(side_pad);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(col_w, avail.y),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        // Baris kontrol lirik ringkas
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if !self.lyrics.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{}",
+                                                        self.lyrics.source_label
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(pal.text_secondary),
+                                                );
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    let searching = self.lrc_rx.is_some();
+                                                    if ui
+                                                        .add_enabled(
+                                                            !searching,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if searching {
+                                                                    tr(lang, "Mencari...", "Searching...")
+                                                                } else {
+                                                                    tr(lang, "🔍 Cari Lirik", "🔍 Search Lyrics")
+                                                                })
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(acc_txt),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .rounding(egui::Rounding::same(10.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.trigger_lrclib_fetch(ctx, time_now);
+                                                    }
+                                                    if self.lyrics.is_synced {
+                                                        let cur_off = self.current_lyrics_offset();
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new("+0.5s")
+                                                                        .size(10.5)
+                                                                        .monospace()
+                                                                        .color(pal.text_primary),
+                                                                )
+                                                                .fill(pal.glass_pill)
+                                                                .rounding(egui::Rounding::same(8.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.set_current_lyrics_offset(cur_off + 0.5);
+                                                        }
+                                                        let off_txt = if cur_off.abs() < 0.01 {
+                                                            "0.0s".to_string()
+                                                        } else {
+                                                            format!("{:+.1}s", cur_off)
+                                                        };
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(off_txt)
+                                                                        .size(10.5)
+                                                                        .monospace()
+                                                                        .color(acc_txt),
+                                                                )
+                                                                .fill(pal.glass_pill)
+                                                                .rounding(egui::Rounding::same(8.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.set_current_lyrics_offset(0.0);
+                                                        }
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new("-0.5s")
+                                                                        .size(10.5)
+                                                                        .monospace()
+                                                                        .color(pal.text_primary),
+                                                                )
+                                                                .fill(pal.glass_pill)
+                                                                .rounding(egui::Rounding::same(8.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.set_current_lyrics_offset(cur_off - 0.5);
+                                                        }
+                                                    }
+                                                    if self.lyrics.is_synced && !auto_follow {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(tr(
+                                                                        lang,
+                                                                        "Ikuti Lirik",
+                                                                        "Follow Lyrics",
+                                                                    ))
+                                                                    .size(11.0)
+                                                                    .strong()
+                                                                    .color(acc_txt),
+                                                                )
+                                                                .fill(self.accent.soft_bg(pal.mode))
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.lyrics_manual_until = 0.0;
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(SPACE_MD);
+
+                                        if self.lyrics.is_empty() {
+                                            ui.add_space(80.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(tr(
+                                                        lang,
+                                                        "Belum ada lirik untuk lagu ini",
+                                                        "No lyrics found for this track",
+                                                    ))
+                                                    .strong()
+                                                    .size(22.0)
+                                                    .color(pal.text_secondary),
+                                                );
+                                                ui.add_space(12.0);
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(tr(
+                                                                lang,
+                                                                "🔍 Cari & Tanamkan Lirik",
+                                                                "🔍 Search & Embed Lyrics",
+                                                            ))
+                                                            .strong()
+                                                            .size(13.0)
+                                                            .color(pal.text_on_accent),
+                                                        )
+                                                        .fill(acc_fill)
+                                                        .rounding(egui::Rounding::same(16.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.trigger_lrclib_fetch(ctx, time_now);
+                                                }
+                                            });
+                                        } else {
+                                            let scroll_h = (ui.available_height() - SPACE_MD).max(200.0);
+                                            let mut desired_center_y: Option<f32> = None;
+                                            let dt = ui.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+                                            let mut sa = egui::ScrollArea::vertical()
+                                                .id_salt("spotify_fs_lyrics_scroll")
+                                                .max_height(scroll_h)
+                                                .auto_shrink([false, false]);
+                                            if auto_follow {
+                                                sa = sa.vertical_scroll_offset(self.lyrics_scroll_y);
+                                            }
+                                            let out = sa.show(ui, |ui| {
+                                                ui.set_width(col_w - 14.0);
+                                                let content_top = ui.cursor().top();
+                                                if self.lyrics.is_synced {
+                                                    ui.add_space((scroll_h * 0.28).max(48.0));
+                                                }
+                                                for (li, line) in self.lyrics.lines.iter().enumerate() {
+                                                    let is_cur = active_lyric_idx == Some(li);
+                                                    let is_past = active_lyric_idx
+                                                        .map(|a| li < a)
+                                                        .unwrap_or(false);
+                                                    let txt_col = if is_cur {
+                                                        match pal.mode {
+                                                            ThemeMode::Dark => egui::Color32::WHITE,
+                                                            ThemeMode::Light => pal.text_primary,
+                                                        }
+                                                    } else if is_past {
+                                                        pal.text_primary.gamma_multiply(0.36)
+                                                    } else {
+                                                        pal.text_primary.gamma_multiply(0.68)
+                                                    };
+                                                    let font_sz = if is_cur { 30.0 } else { 25.0 };
+                                                    let y_start = ui.cursor().top() - content_top;
+                                                    let lbl = egui::Label::new(
+                                                        egui::RichText::new(&line.text)
+                                                            .strong()
+                                                            .size(font_sz)
+                                                            .color(txt_col),
+                                                    )
+                                                    .wrap()
+                                                    .sense(if line.time_sec.is_some() {
+                                                        egui::Sense::click()
+                                                    } else {
+                                                        egui::Sense::hover()
+                                                    });
+                                                    let resp = ui.add(lbl);
+                                                    let y_end = ui.cursor().top() - content_top;
+                                                    if is_cur {
+                                                        desired_center_y =
+                                                            Some((y_start + y_end) * 0.5);
+                                                    }
+                                                    if resp.clicked() {
+                                                        if let Some(t) = line.time_sec {
+                                                            seek_to_lyric = Some(t);
+                                                        }
+                                                    }
+                                                    ui.add_space(14.0);
+                                                }
+                                                if self.lyrics.is_synced {
+                                                    ui.add_space((scroll_h * 0.42).max(64.0));
+                                                }
+                                            });
+                                            let pointer_in = ui
+                                                .input(|i| i.pointer.hover_pos())
+                                                .map(|p| out.inner_rect.contains(p))
+                                                .unwrap_or(false);
+                                            if pointer_in
+                                                && ui.input(|i| i.raw_scroll_delta.y.abs() > 0.5)
+                                            {
+                                                self.lyrics_manual_until = time_now + 4.0;
+                                            }
+                                            if auto_follow {
+                                                if let Some(cy) = desired_center_y {
+                                                    let max_off = (out.content_size.y
+                                                        - out.inner_rect.height())
+                                                    .max(0.0);
+                                                    self.lyrics_target_y = (cy
+                                                        - out.inner_rect.height() * 0.42)
+                                                        .clamp(0.0, max_off);
+                                                }
+                                                let diff =
+                                                    self.lyrics_target_y - self.lyrics_scroll_y;
+                                                if diff.abs() < 0.6 {
+                                                    self.lyrics_scroll_y = self.lyrics_target_y;
+                                                } else {
+                                                    self.lyrics_scroll_y +=
+                                                        diff * (7.5 * dt).min(1.0);
+                                                }
+                                            } else {
+                                                self.lyrics_scroll_y = out.state.offset.y;
+                                            }
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    }
+
+                    NowPlayingMode::Cover => {
+                        let avail = ui.available_size();
+                        let col_w = (avail.x - 64.0).clamp(480.0, 920.0);
+                        let side_pad = ((avail.x - col_w) * 0.5).max(SPACE_LG);
+                        let art_side = (avail.y * 0.52).clamp(240.0, 400.0);
+                        let audio_energy =
+                            ((self.vu_left + self.vu_right) * 0.5).clamp(0.0, 1.0);
+                        let play_count = self.play_counts.get(&track.path).copied().unwrap_or(0);
+                        let is_fav = self.favorites.contains(&track.path);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("spotify_fs_cover_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(avail.x);
+                                ui.add_space(SPACE_MD);
+                                ui.vertical_centered(|ui| {
+                                    let _ = self.render_np_hero_art(
+                                        ui,
+                                        art_side,
+                                        is_playing,
+                                        dom,
+                                        audio_energy,
+                                        pal,
+                                    );
+                                    ui.add_space(SPACE_LG);
+                                    ui.label(
+                                        egui::RichText::new(&track.judul)
+                                            .strong()
+                                            .size(24.0)
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{}  •  {}",
+                                            track.artis, track.album
+                                        ))
+                                        .size(14.0)
+                                        .color(pal.text_secondary),
+                                    );
+                                });
+                                ui.add_space(24.0);
+
+                                // Dua kartu ala Spotify: "Tentang Artis & Album" & "Kredit & Audio"
+                                ui.horizontal(|ui| {
+                                    ui.add_space(side_pad);
+                                    let card_w = ((col_w - SPACE_MD) * 0.5).floor();
+                                    ui.spacing_mut().item_spacing.x = SPACE_MD;
+
+                                    // Kartu Kiri: Tentang Lagu & Antrean
+                                    egui::Frame::none()
+                                        .fill(pal.glass_card)
+                                        .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                        .rounding(egui::Rounding::same(16.0))
+                                        .inner_margin(egui::Margin::same(SPACE_LG))
+                                        .show(ui, |ui| {
+                                            ui.set_width(card_w - SPACE_LG * 2.0);
+                                            ui.label(
+                                                egui::RichText::new(tr(
+                                                    lang,
+                                                    "Tentang lagu & artis",
+                                                    "About track & artist",
+                                                ))
+                                                .strong()
+                                                .size(15.0)
+                                                .color(pal.text_primary),
+                                            );
+                                            ui.add_space(SPACE_SM);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}: {}",
+                                                    tr(lang, "Artis", "Artist"),
+                                                    track.artis
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}: {} {}",
+                                                    tr(lang, "Album", "Album"),
+                                                    track.album,
+                                                    track
+                                                        .tahun
+                                                        .map(|y| format!("({})", y))
+                                                        .unwrap_or_default()
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}: {}  •  {}x {}",
+                                                    tr(lang, "Genre", "Genre"),
+                                                    if track.genre.is_empty() {
+                                                        "-"
+                                                    } else {
+                                                        &track.genre
+                                                    },
+                                                    play_count,
+                                                    tr(lang, "diputar", "plays")
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                            ui.add_space(SPACE_SM);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(if is_fav {
+                                                                tr(lang, "♥ Favorit", "♥ Favorite")
+                                                            } else {
+                                                                tr(lang, "♡ Favorit", "♡ Favorite")
+                                                            })
+                                                            .size(11.5)
+                                                            .color(if is_fav {
+                                                                pal.danger_red
+                                                            } else {
+                                                                pal.text_primary
+                                                            }),
+                                                        )
+                                                        .fill(pal.glass_pill)
+                                                        .rounding(egui::Rounding::same(12.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.toggle_favorite_path(track.path.clone());
+                                                }
+                                                if let Some((ni, next_t)) = up_next.as_ref() {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(format!(
+                                                                    "⏭ {}",
+                                                                    next_t.judul
+                                                                ))
+                                                                .size(11.5)
+                                                                .color(acc_txt),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .rounding(egui::Rounding::same(12.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            lang,
+                                                            "Putar lagu berikutnya",
+                                                            "Play up next track",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        play_up_next_idx = Some(*ni);
+                                                    }
+                                                }
+                                            });
+                                        });
+
+                                    // Kartu Kanan: Kredit & Spesifikasi Audio
+                                    egui::Frame::none()
+                                        .fill(pal.glass_card)
+                                        .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
+                                        .rounding(egui::Rounding::same(16.0))
+                                        .inner_margin(egui::Margin::same(SPACE_LG))
+                                        .show(ui, |ui| {
+                                            ui.set_width(card_w - SPACE_LG * 2.0);
+                                            ui.label(
+                                                egui::RichText::new(tr(
+                                                    lang,
+                                                    "Kredit & Spesifikasi Audio",
+                                                    "Credits & Audio Specs",
+                                                ))
+                                                .strong()
+                                                .size(15.0)
+                                                .color(pal.text_primary),
+                                            );
+                                            ui.add_space(SPACE_SM);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}: {}  •  {}",
+                                                    tr(lang, "Format", "Format"),
+                                                    track.format_audio,
+                                                    track.file_size_str()
+                                                ))
+                                                .size(12.5)
+                                                .color(pal.text_secondary),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(track.tech_spec_full())
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                            );
+                                            ui.add_space(SPACE_SM);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(tr(
+                                                                lang,
+                                                                "🎛 Buka Equalizer",
+                                                                "🎛 Open Equalizer",
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(acc_txt),
+                                                        )
+                                                        .fill(pal.glass_pill)
+                                                        .rounding(egui::Rounding::same(12.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.show_eq_window = !self.show_eq_window;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(tr(
+                                                                lang,
+                                                                "🏷 Edit Tag & Cover",
+                                                                "🏷 Edit Tag & Cover",
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(pal.text_primary),
+                                                        )
+                                                        .fill(pal.glass_pill)
+                                                        .rounding(egui::Rounding::same(12.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.open_tag_editor(idx);
+                                                }
+                                            });
+                                        });
+                                });
+                                ui.add_space(24.0);
+                            });
+                    }
+
+                    NowPlayingMode::Vinyl
+                    | NowPlayingMode::VuMeter
+                    | NowPlayingMode::Spectrum => {
+                        self.render_now_playing(ui, ctx, is_playing, pal);
+                    }
+                }
+            },
+        );
+
+        if exit_fs {
+            self.set_fullscreen(ctx, false, time_now);
+        }
+        if let Some(ni) = play_up_next_idx {
+            self.putar_lagu_internal(ctx, ni, true);
+        }
+        if let Some(t) = seek_to_lyric {
+            let target = (t - self.current_lyrics_offset()).max(0.0);
+            let _ = self.sink.try_seek(Duration::from_secs_f32(target));
             self.lyrics_manual_until = 0.0;
         }
     }
@@ -11809,6 +12594,22 @@ impl RampApp {
                                                             self.simpan_config();
                                                         }
                                                     }
+                                                    let mut custom_rgb = match self.accent {
+                                                        AccentTheme::Custom(rgb) => rgb,
+                                                        other => {
+                                                            let p = other.primary();
+                                                            [p.r(), p.g(), p.b()]
+                                                        }
+                                                    };
+                                                    ui.label(
+                                                        egui::RichText::new(tr(lang, "Kustom:", "Custom:"))
+                                                            .size(11.5)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    if ui.color_edit_button_srgb(&mut custom_rgb).changed() {
+                                                        self.accent = AccentTheme::Custom(custom_rgb);
+                                                        self.simpan_config();
+                                                    }
                                                 });
                                             });
                                         });
@@ -12175,6 +12976,43 @@ impl RampApp {
                                                                 lang,
                                                                 "Cache thumbnail dibersihkan.",
                                                                 "Thumbnail cache cleared.",
+                                                            )
+                                                            .to_string(),
+                                                            now_time,
+                                                        );
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(tr(
+                                                                    lang,
+                                                                    "Reset Statistik Putar",
+                                                                    "Reset Play Stats",
+                                                                ))
+                                                                .size(11.5)
+                                                                .color(pal.danger_red),
+                                                            )
+                                                            .fill(pal.glass_pill)
+                                                            .rounding(egui::Rounding::same(10.0)),
+                                                        )
+                                                        .on_hover_text(tr(
+                                                            lang,
+                                                            "Hapus jumlah putar, total waktu dengar, dan riwayat terakhir diputar",
+                                                            "Clear play counts, total listening time, and recently played history",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.play_counts.clear();
+                                                        self.total_listening_secs = 0;
+                                                        self.listen_acc_sec = 0.0;
+                                                        self.recently_played.clear();
+                                                        self.stats_cache_dirty = true;
+                                                        self.simpan_config();
+                                                        self.show_notice(
+                                                            tr(
+                                                                lang,
+                                                                "Statistik pemutaran direset.",
+                                                                "Play statistics reset.",
                                                             )
                                                             .to_string(),
                                                             now_time,
@@ -13498,7 +14336,17 @@ impl eframe::App for RampApp {
                     self.toggle_favorite_path(path);
                 }
             }
-            if self.tab_aktif == NavTab::NowPlaying {
+            if self.is_fullscreen
+            && !self.show_eq_window
+            && !self.buka_kelola_folder
+            && self.add_to_playlist_track.is_none()
+            && self.tag_editor.is_none()
+            && !self.lyrics_picker_open
+            && !self.batch_editor_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.set_fullscreen(ctx, false, now_time);
+        } else if self.tab_aktif == NavTab::NowPlaying {
                 for (key, mode) in [
                     (egui::Key::Num1, NowPlayingMode::Cover),
                     (egui::Key::Num2, NowPlayingMode::Vinyl),
@@ -14402,8 +15250,11 @@ impl eframe::App for RampApp {
 
         self.render_queue_drawer(ctx, &pal);
 
+        let spotify_fs = self.is_fullscreen && self.index_aktif.is_some();
+
         // === FLOATING GLASS SIDEBAR KIRI (ANTI-OVERLAP 3 ZONA PRESISI) ===
-        egui::SidePanel::left("ramp_sidebar")
+        if !spotify_fs {
+            egui::SidePanel::left("ramp_sidebar")
             .resizable(false)
             .exact_width(248.0)
             .frame(
@@ -14753,15 +15604,24 @@ impl eframe::App for RampApp {
                     );
                 paint_glass_specular_top(ui.painter(), side_resp.response.rect, PANEL_RADIUS, &pal);
             });
+        }
 
         // === FLOATING GLASS PANEL UTAMA TENGAH ===
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::same(SPACE_MD)),
+                    .inner_margin(if spotify_fs {
+                        egui::Margin::same(0.0)
+                    } else {
+                        egui::Margin::same(SPACE_MD)
+                    }),
             )
             .show(ctx, |ui| {
+                if spotify_fs {
+                    self.render_fullscreen_spotify_stage(ui, ctx, is_playing, &pal);
+                    return;
+                }
                 let panel_fill = if self.tab_aktif == NavTab::NowPlaying {
                     pal.glass_panel_stage
                 } else {
