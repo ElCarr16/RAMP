@@ -19,7 +19,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
-const MAX_DECODE_RETRIES: usize = 6;
+const MAX_DECODE_RETRIES: usize = 64;
 
 /// Wrapper `BufReader<File>` yang menyediakan `byte_len() -> Some(len)` untuk Symphonia.
 /// Di `rodio 0.20`, `ReadSeekSource` bawaan mengembalikan `byte_len() == None`, sehingga
@@ -75,17 +75,28 @@ pub struct SymphoniaFileSource {
 
 impl SymphoniaFileSource {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_opts(path, true, true)
+            .or_else(|_| Self::open_with_opts(path, false, false))
+    }
+
+    fn open_with_opts(
+        path: &Path,
+        use_hint: bool,
+        enable_gapless: bool,
+    ) -> Result<Self, String> {
         let media = BufferedFileMediaSource::open(path)
             .map_err(|e| format!("Gagal membuka file: {e}"))?;
         let mss = MediaSourceStream::new(Box::new(media), Default::default());
 
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(&ext.to_lowercase());
+        if use_hint {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                hint.with_extension(&ext.to_lowercase());
+            }
         }
 
         let format_opts = FormatOptions {
-            enable_gapless: true,
+            enable_gapless,
             ..Default::default()
         };
         let probed = symphonia::default::get_probe()
@@ -131,13 +142,18 @@ impl SymphoniaFileSource {
                 Ok(decoded) => {
                     let spec = *decoded.spec();
                     let buf = Self::copy_to_i16_buffer(decoded, spec);
-                    break (spec, buf);
+                    if !buf.samples().is_empty() {
+                        break (spec, buf);
+                    }
                 }
                 Err(SymError::DecodeError(_)) => {
                     decode_errors += 1;
                     if decode_errors > MAX_DECODE_RETRIES {
                         return Err("Terlalu banyak error dekoding pada awal file".to_string());
                     }
+                }
+                Err(SymError::ResetRequired) => {
+                    decoder.reset();
                 }
                 Err(e) => return Err(format!("Error dekoding awal: {e}")),
             }

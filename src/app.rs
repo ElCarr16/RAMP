@@ -4536,7 +4536,11 @@ impl RampApp {
                     track.artis, track.judul, track.tech_spec_short
                 );
             }
-            Err(err) => self.status = format!("{} ({})", err, track.nama_file),
+            Err(err) => {
+                let msg = format!("{} ({})", err, track.nama_file);
+                self.status = msg.clone();
+                self.show_notice(msg, ctx.input(|i| i.time));
+            }
         }
     }
 
