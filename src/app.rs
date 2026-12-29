@@ -7706,6 +7706,7 @@ impl RampApp {
         let mut exit_fs = false;
         let mut seek_to_lyric: Option<f32> = None;
         let mut play_up_next_idx: Option<usize> = None;
+        let mut cover_gesture = CoverGesture::None;
 
         ui.allocate_ui_with_layout(
             full_rect.size(),
@@ -8180,9 +8181,8 @@ impl RampApp {
 
                     NowPlayingMode::Cover => {
                         let avail = ui.available_size();
-                        let col_w = (avail.x - 64.0).clamp(480.0, 920.0);
-                        let side_pad = ((avail.x - col_w) * 0.5).max(SPACE_LG);
-                        let art_side = (avail.y * 0.52).clamp(240.0, 400.0);
+                        let col_w = (avail.x - 64.0).clamp(480.0, 900.0);
+                        let art_side = (avail.y * 0.48).clamp(220.0, 380.0);
                         let audio_energy =
                             ((self.vu_left + self.vu_right) * 0.5).clamp(0.0, 1.0);
                         let play_count = self.play_counts.get(&track.path).copied().unwrap_or(0);
@@ -8195,7 +8195,7 @@ impl RampApp {
                                 ui.set_width(avail.x);
                                 ui.add_space(SPACE_MD);
                                 ui.vertical_centered(|ui| {
-                                    let _ = self.render_np_hero_art(
+                                    cover_gesture = self.render_np_hero_art(
                                         ui,
                                         art_side,
                                         is_playing,
@@ -8204,29 +8204,38 @@ impl RampApp {
                                         pal,
                                     );
                                     ui.add_space(SPACE_LG);
-                                    ui.label(
-                                        egui::RichText::new(&track.judul)
-                                            .strong()
-                                            .size(24.0)
-                                            .color(pal.text_primary),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&track.judul)
+                                                .strong()
+                                                .size(24.0)
+                                                .color(pal.text_primary),
+                                        )
+                                        .wrap(),
                                     );
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{}  •  {}",
-                                            track.artis, track.album
-                                        ))
-                                        .size(14.0)
-                                        .color(pal.text_secondary),
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{}  •  {}",
+                                                track.artis, track.album
+                                            ))
+                                            .size(14.0)
+                                            .color(pal.text_secondary),
+                                        )
+                                        .wrap(),
                                     );
                                 });
                                 ui.add_space(24.0);
 
-                                // Dua kartu ala Spotify: "Tentang Artis & Album" & "Kredit & Audio"
-                                ui.horizontal(|ui| {
-                                    ui.add_space(side_pad);
+                                // Dua kartu simetris terpusat ala Spotify: "Tentang Artis & Album" & "Kredit & Audio"
+                                ui.vertical_centered(|ui| {
                                     let card_w = ((col_w - SPACE_MD) * 0.5).floor();
-                                    ui.spacing_mut().item_spacing.x = SPACE_MD;
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(col_w, 10.0),
+                                        egui::Layout::left_to_right(egui::Align::TOP),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = SPACE_MD;
 
                                     // Kartu Kiri: Tentang Lagu & Antrean
                                     egui::Frame::none()
@@ -8236,7 +8245,7 @@ impl RampApp {
                                         .inner_margin(egui::Margin::same(SPACE_LG))
                                         .show(ui, |ui| {
                                             ui.set_width(card_w - SPACE_LG * 2.0);
-                                            ui.set_min_height(148.0);
+                                            ui.set_min_height(156.0);
                                             ui.label(
                                                 egui::RichText::new(tr(
                                                     lang,
@@ -8295,7 +8304,9 @@ impl RampApp {
                                                 .wrap(),
                                             );
                                             ui.add_space(SPACE_SM);
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing =
+                                                    egui::vec2(6.0, 6.0);
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
@@ -8319,12 +8330,25 @@ impl RampApp {
                                                     self.toggle_favorite_path(track.path.clone());
                                                 }
                                                 if let Some((ni, next_t)) = up_next.as_ref() {
+                                                    let short_next: String =
+                                                        if next_t.judul.chars().count() > 24 {
+                                                            format!(
+                                                                "{}…",
+                                                                next_t
+                                                                    .judul
+                                                                    .chars()
+                                                                    .take(24)
+                                                                    .collect::<String>()
+                                                            )
+                                                        } else {
+                                                            next_t.judul.clone()
+                                                        };
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
                                                                 egui::RichText::new(format!(
                                                                     "⏭ {}",
-                                                                    next_t.judul
+                                                                    short_next
                                                                 ))
                                                                 .size(11.5)
                                                                 .color(acc_txt),
@@ -8332,10 +8356,14 @@ impl RampApp {
                                                             .fill(pal.glass_pill)
                                                             .rounding(egui::Rounding::same(12.0)),
                                                         )
-                                                        .on_hover_text(tr(
-                                                            lang,
-                                                            "Putar lagu berikutnya",
-                                                            "Play up next track",
+                                                        .on_hover_text(format!(
+                                                            "{}: {}",
+                                                            tr(
+                                                                lang,
+                                                                "Putar lagu berikutnya",
+                                                                "Play up next track"
+                                                            ),
+                                                            next_t.judul
                                                         ))
                                                         .clicked()
                                                     {
@@ -8353,7 +8381,7 @@ impl RampApp {
                                         .inner_margin(egui::Margin::same(SPACE_LG))
                                         .show(ui, |ui| {
                                             ui.set_width(card_w - SPACE_LG * 2.0);
-                                            ui.set_min_height(148.0);
+                                            ui.set_min_height(156.0);
                                             ui.label(
                                                 egui::RichText::new(tr(
                                                     lang,
@@ -8387,7 +8415,9 @@ impl RampApp {
                                                 .wrap(),
                                             );
                                             ui.add_space(SPACE_SM);
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing =
+                                                    egui::vec2(6.0, 6.0);
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
@@ -8426,8 +8456,10 @@ impl RampApp {
                                                 }
                                             });
                                         });
+                                        },
+                                    );
                                 });
-                                ui.add_space(24.0);
+                                ui.add_space(28.0);
                             });
                     }
 
@@ -8446,6 +8478,20 @@ impl RampApp {
 
         if exit_fs {
             self.set_fullscreen(ctx, false, time_now);
+        }
+        match cover_gesture {
+            CoverGesture::TogglePlay => self.toggle_play_pause(ctx),
+            CoverGesture::Next => {
+                self.np_slide_dir = 1.0;
+                if let Some(next_idx) = self.hitung_lagu_berikutnya(true) {
+                    self.putar_lagu_internal(ctx, next_idx, true);
+                }
+            }
+            CoverGesture::Prev => {
+                self.np_slide_dir = -1.0;
+                self.putar_sebelumnya(ctx);
+            }
+            CoverGesture::None => {}
         }
         if let Some(ni) = play_up_next_idx {
             self.putar_lagu_internal(ctx, ni, true);
