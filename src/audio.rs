@@ -26,16 +26,22 @@ const MAX_DECODE_RETRIES: usize = 64;
 /// binary-search seek pada FLAC (`symphonia-bundle-flac`) selalu gagal (`Unseekable`).
 struct BufferedFileMediaSource {
     reader: BufReader<File>,
+    start_offset: u64,
     len: u64,
 }
 
 impl BufferedFileMediaSource {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
+    fn open(path: &Path, start_offset: u64) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let raw_len = file.metadata()?.len();
+        let clamped_offset = start_offset.min(raw_len);
+        if clamped_offset > 0 {
+            file.seek(SeekFrom::Start(clamped_offset))?;
+        }
         Ok(Self {
             reader: BufReader::with_capacity(256 * 1024, file),
-            len,
+            start_offset: clamped_offset,
+            len: raw_len.saturating_sub(clamped_offset),
         })
     }
 }
@@ -48,7 +54,17 @@ impl Read for BufferedFileMediaSource {
 
 impl Seek for BufferedFileMediaSource {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.reader.seek(pos)
+        let target = match pos {
+            SeekFrom::Start(p) => SeekFrom::Start(self.start_offset.saturating_add(p)),
+            SeekFrom::Current(d) => SeekFrom::Current(d),
+            SeekFrom::End(d) => {
+                let end = (self.start_offset + self.len) as i64;
+                let next = (end + d).max(self.start_offset as i64) as u64;
+                SeekFrom::Start(next)
+            }
+        };
+        let abs = self.reader.seek(target)?;
+        Ok(abs.saturating_sub(self.start_offset))
     }
 }
 
@@ -75,16 +91,51 @@ pub struct SymphoniaFileSource {
 
 impl SymphoniaFileSource {
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_with_opts(path, true, true)
-            .or_else(|_| Self::open_with_opts(path, false, false))
+        let first_err = match Self::open_with_opts(path, true, true, 0) {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        if let Ok(s) = Self::open_with_opts(path, false, false, 0) {
+            return Ok(s);
+        }
+        // Fallback untuk MP3 dengan header korup / RIFF-WAV wrapper: cari sinkronisasi MPEG frame pertama
+        if let Some(sync_off) = Self::find_mpeg_sync_offset(path) {
+            if let Ok(s) = Self::open_with_opts(path, true, false, sync_off) {
+                return Ok(s);
+            }
+        }
+        Err(first_err)
+    }
+
+    /// Cari offset sinkronisasi MPEG audio frame pertama (melewati RIFF/ID3 korup/junk bytes)
+    fn find_mpeg_sync_offset(path: &Path) -> Option<u64> {
+        let mut f = File::open(path).ok()?;
+        let mut buf = vec![0u8; 256 * 1024];
+        let n = f.read(&mut buf).ok()?;
+        if n < 8 {
+            return None;
+        }
+        for i in 1..n.saturating_sub(4) {
+            // MPEG frame sync: 11 bit 1 (0xFF, byte2 & 0xE0 == 0xE0), layer != 00, bitrate != 1111, sr != 11
+            if buf[i] == 0xFF
+                && (buf[i + 1] & 0xE0) == 0xE0
+                && (buf[i + 1] & 0x06) != 0x00
+                && (buf[i + 2] & 0xF0) != 0xF0
+                && (buf[i + 2] & 0x0C) != 0x0C
+            {
+                return Some(i as u64);
+            }
+        }
+        None
     }
 
     fn open_with_opts(
         path: &Path,
         use_hint: bool,
         enable_gapless: bool,
+        start_offset: u64,
     ) -> Result<Self, String> {
-        let media = BufferedFileMediaSource::open(path)
+        let media = BufferedFileMediaSource::open(path, start_offset)
             .map_err(|e| format!("Gagal membuka file: {e}"))?;
         let mss = MediaSourceStream::new(Box::new(media), Default::default());
 
@@ -104,30 +155,41 @@ impl SymphoniaFileSource {
             .map_err(|e| format!("Format audio tidak didukung: {e}"))?;
 
         let mut format = probed.format;
-        let track = format
+        let codecs = symphonia::default::get_codecs();
+        let dec_opts = DecoderOptions::default();
+
+        // Pilih track pertama yang valid & didukung oleh dekoder (mengatasi MP4/M4A/MKV dengan track video/cover di indeks 0)
+        let mut selected: Option<(u32, Option<Duration>, Box<dyn SymDecoder>)> = None;
+        if let Some(dt) = format
             .default_track()
             .filter(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .or_else(|| {
-                format
-                    .tracks()
-                    .iter()
-                    .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            })
-            .ok_or_else(|| "Tidak ada stream audio yang valid".to_string())?;
+        {
+            if let Ok(dec) = codecs.make(&dt.codec_params, &dec_opts) {
+                let dur = dt.codec_params.time_base.zip(dt.codec_params.n_frames).map(|(tb, frames)| {
+                    let t = tb.calc_time(frames);
+                    Duration::from_secs(t.seconds) + Duration::from_secs_f64(t.frac)
+                });
+                selected = Some((dt.id, dur, dec));
+            }
+        }
+        if selected.is_none() {
+            for t in format.tracks() {
+                if t.codec_params.codec == CODEC_TYPE_NULL {
+                    continue;
+                }
+                if let Ok(dec) = codecs.make(&t.codec_params, &dec_opts) {
+                    let dur = t.codec_params.time_base.zip(t.codec_params.n_frames).map(|(tb, frames)| {
+                        let tm = tb.calc_time(frames);
+                        Duration::from_secs(tm.seconds) + Duration::from_secs_f64(tm.frac)
+                    });
+                    selected = Some((t.id, dur, dec));
+                    break;
+                }
+            }
+        }
 
-        let track_id = track.id;
-        let codec_params = track.codec_params.clone();
-        let total_duration = codec_params
-            .time_base
-            .zip(codec_params.n_frames)
-            .map(|(tb, frames)| {
-                let t = tb.calc_time(frames);
-                Duration::from_secs(t.seconds) + Duration::from_secs_f64(t.frac)
-            });
-
-        let mut decoder = symphonia::default::get_codecs()
-            .make(&codec_params, &DecoderOptions::default())
-            .map_err(|e| format!("Gagal inisialisasi dekoder: {e}"))?;
+        let (track_id, total_duration, mut decoder) =
+            selected.ok_or_else(|| "Tidak ada stream audio yang didukung".to_string())?;
 
         let mut decode_errors = 0usize;
         let (spec, buffer) = loop {
