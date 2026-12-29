@@ -511,9 +511,11 @@ pub fn load_multilingual_fonts(ctx: &egui::Context) {
 
     for path in cjk_candidates {
         if let Ok(bytes) = fs::read(path) {
-            fonts
-                .font_data
-                .insert("jp_font".to_owned(), egui::FontData::from_owned(bytes));
+            let mut jp_data = egui::FontData::from_owned(bytes);
+            // Sejajarkan baseline font CJK (YuGothic/Meiryo) dengan Segoe UI
+            jp_data.tweak.scale = 0.96;
+            jp_data.tweak.y_offset_factor = 0.11;
+            fonts.font_data.insert("jp_font".to_owned(), jp_data);
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)

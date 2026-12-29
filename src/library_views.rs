@@ -203,6 +203,7 @@ pub fn render_poweramp_tracks(
                                 let meta_w = 78.0;
                                 let title_w = (child.available_width() - meta_w - 6.0).max(60.0);
                                 child.allocate_ui(egui::vec2(title_w, 20.0), |ui| {
+                                    ui.set_min_width(title_w);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&track.judul)
@@ -314,6 +315,7 @@ pub fn render_poweramp_tracks(
                         let right_w = 158.0;
                         let title_w = (child.available_width() - right_w).max(80.0);
                         child.allocate_ui(egui::vec2(title_w, 20.0), |ui| {
+                            ui.set_min_width(title_w);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&track.judul)
@@ -455,6 +457,7 @@ pub fn render_poweramp_tracks(
                             egui::vec2(text_w, content_rect.height()),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
+                                ui.set_min_width(text_w);
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.horizontal(|ui| {
                                     if active {
@@ -835,6 +838,7 @@ pub fn render_poweramp_categories(
                                 let sub_w = 136.0;
                                 let name_w = (inner.width() - sub_w).max(80.0);
                                 child.allocate_ui(egui::vec2(name_w, 20.0), |ui| {
+                                    ui.set_min_width(name_w);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&card.name)
@@ -944,6 +948,7 @@ pub fn render_poweramp_categories(
                             egui::vec2(title_w, inner.height()),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
+                                ui.set_min_width(title_w);
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.add(
                                     egui::Label::new(

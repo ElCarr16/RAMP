@@ -2996,7 +2996,12 @@ impl RampApp {
         let row_h = 52.0;
 
         let drag_src = self.pl_drag_src;
-        let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+        let pointer_pos = ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .or_else(|| i.pointer.interact_pos())
+                .or_else(|| i.pointer.latest_pos())
+        });
         if drag_src.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -3021,8 +3026,13 @@ impl RampApp {
                     let active = resolved.is_some() && self.index_aktif == resolved;
                     let is_dragged_src = drag_src == Some(entry_i);
 
-                    let (rect, resp) = ui
-                        .allocate_exact_size(egui::vec2(full_w, row_h - 4.0), egui::Sense::click());
+                    let row_sense = if allow_drag {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        egui::Sense::click()
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(full_w, row_h - 4.0), row_sense);
                     let row_hovered = resp.hovered()
                         || pointer_pos.map(|p| rect.contains(p)).unwrap_or(false);
 
@@ -3088,7 +3098,7 @@ impl RampApp {
                     // Pegangan Drag 6-titik (⋮⋮) ala Poweramp & YouTube Music
                     if allow_drag {
                         let (grip_r, grip_resp) =
-                            child.allocate_exact_size(egui::vec2(18.0, 32.0), egui::Sense::drag());
+                            child.allocate_exact_size(egui::vec2(22.0, 34.0), egui::Sense::drag());
                         let grip_col = if is_dragged_src || grip_resp.hovered() {
                             acc_txt
                         } else if row_hovered {
@@ -3109,7 +3119,7 @@ impl RampApp {
                         if grip_resp.hovered() && drag_src.is_none() {
                             child.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                         }
-                        if grip_resp.drag_started() {
+                        if grip_resp.drag_started() || resp.drag_started() {
                             self.pl_drag_src = Some(entry_i);
                             self.pl_track_order_label = "Urutan Kustom";
                         }
@@ -3623,8 +3633,17 @@ impl RampApp {
             }
 
             if ui.input(|i| i.pointer.any_released()) {
-                if let Some(target) = drop_target_pos {
-                    let entries = &mut self.user_playlists[pl_idx].entries;
+                let entries = &mut self.user_playlists[pl_idx].entries;
+                let resolved_drop = drop_target_pos.or_else(|| {
+                    pointer_pos.map(|pp| {
+                        if pp.y <= scroll_out.inner_rect.top() {
+                            0
+                        } else {
+                            entries.len()
+                        }
+                    })
+                });
+                if let Some(target) = resolved_drop {
                     if src < entries.len() && target != src && target != src + 1 {
                         let item = entries.remove(src);
                         let dst = if target > src { target - 1 } else { target };
@@ -4610,7 +4629,7 @@ impl RampApp {
                         .fill(pal.glass_pill)
                         .stroke(egui::Stroke::new(1.0_f32, pal.glass_border))
                         .rounding(egui::Rounding::same(16.0))
-                        .inner_margin(egui::Margin::symmetric(5.0, 3.0))
+                        .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for mode in NowPlayingMode::ALL.into_iter().rev() {
@@ -4631,7 +4650,7 @@ impl RampApp {
                                     egui::Color32::TRANSPARENT
                                 })
                                 .stroke(egui::Stroke::NONE)
-                                .rounding(egui::Rounding::same(13.0));
+                                .rounding(egui::Rounding::same(12.0));
 
                                 if ui.add(btn).clicked() && self.now_playing_mode != mode {
                                     self.now_playing_mode = mode;
@@ -13687,8 +13706,13 @@ impl eframe::App for RampApp {
                                                             |ui| {
                                                                 ui.label(
                                                                     egui::RichText::new(format!(
-                                                                        "{} lagu",
-                                                                        count
+                                                                        "{} {}",
+                                                                        count,
+                                                                        tr(
+                                                                            self.language,
+                                                                            "lagu",
+                                                                            "tracks",
+                                                                        )
                                                                     ))
                                                                     .size(11.0)
                                                                     .color(pal.text_muted),
@@ -13773,8 +13797,13 @@ impl eframe::App for RampApp {
                                                             |ui| {
                                                                 ui.label(
                                                                     egui::RichText::new(format!(
-                                                                        "{} track",
-                                                                        count
+                                                                        "{} {}",
+                                                                        count,
+                                                                        tr(
+                                                                            self.language,
+                                                                            "lagu",
+                                                                            "tracks",
+                                                                        )
                                                                     ))
                                                                     .size(10.5)
                                                                     .color(pal.text_muted),
@@ -13850,6 +13879,23 @@ impl eframe::App for RampApp {
                                                                     pal.glass_border,
                                                                 ),
                                                             );
+                                                        } else {
+                                                            ui.painter().line_segment(
+                                                                [
+                                                                    egui::pos2(
+                                                                        rect.left() + 12.0,
+                                                                        rect.bottom(),
+                                                                    ),
+                                                                    egui::pos2(
+                                                                        rect.right() - 12.0,
+                                                                        rect.bottom(),
+                                                                    ),
+                                                                ],
+                                                                egui::Stroke::new(
+                                                                    1.0_f32,
+                                                                    pal.glass_divider,
+                                                                ),
+                                                            );
                                                         }
 
                                                         let mut heart_clicked = false;
@@ -13920,6 +13966,7 @@ impl eframe::App for RampApp {
                                                                 egui::Align::LEFT,
                                                             ),
                                                             |ui| {
+                                                                ui.set_min_width(title_w);
                                                                 ui.spacing_mut().item_spacing.y =
                                                                     1.0;
                                                                 if !*show_artist {
@@ -14132,8 +14179,9 @@ impl eframe::App for RampApp {
                                     egui::Stroke::new(1.0_f32, pal.glass_divider),
                                 );
 
-                                let inner_rail = rail_rect.shrink2(egui::vec2(1.0, 4.0));
-                                let letter_h = (inner_rail.height() / 27.0).clamp(10.0, 18.0);
+                                let inner_rail = rail_rect.shrink2(egui::vec2(1.0, 6.0));
+                                let letter_h =
+                                    (inner_rail.height() / 27.0).floor().clamp(10.0, 18.0);
                                 let mut az_ui = ui.new_child(
                                     egui::UiBuilder::new()
                                         .max_rect(inner_rail)
