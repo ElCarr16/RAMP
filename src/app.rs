@@ -13,14 +13,15 @@ use crate::library_views::{
     render_library_tracks,
 };
 use crate::lyrics::{
-    LrcCandidate, LrcSearchResult, LyricsData, embed_lyrics_to_track, load_lyrics_for_track,
-    parse_lyrics_text, spawn_lrclib_search,
+    LrcCandidate, LrcSearchResult, LyricsData, contains_japanese, convert_lyrics_to_romaji,
+    embed_lyrics_to_track, load_lyrics_for_track, lyrics_cache_key, parse_lyrics_text,
+    spawn_lrclib_search, spawn_translate_lyrics,
 };
 use crate::media_controls::OsMediaControls;
 use crate::models::{
-    Config, DisplayRow, GroupCard, ListViewMode, MAX_VOLUME_STEPS, NavTab, NowPlayingMode,
-    PlaylistSortBy, QualityTier, RepeatMode, SortBy, Track, config_file_path, format_durasi,
-    library_cache_path, steps_to_volume, volume_to_steps,
+    Config, DisplayRow, GroupCard, ListViewMode, LyricsDisplayMode, LyricsTranslateLang,
+    MAX_VOLUME_STEPS, NavTab, NowPlayingMode, PlaylistSortBy, QualityTier, RepeatMode, SortBy,
+    Track, config_file_path, format_durasi, library_cache_path, steps_to_volume, volume_to_steps,
 };
 use crate::online_lookup::{
     OnlineCoverCandidate, OnlineMetadataCandidate, spawn_cover_search, spawn_listenbrainz_submit,
@@ -139,6 +140,15 @@ pub struct RampApp {
     lyrics_target_y: f32,
     lyrics_manual_until: f64,
     lyrics_offsets: HashMap<PathBuf, f32>,
+    lyrics_display_mode: LyricsDisplayMode,
+    lyrics_translate_lang: LyricsTranslateLang,
+    lyrics_romaji_default: bool,
+    lyrics_show_romaji: bool,
+    lyrics_romaji_lines: Vec<String>,
+    lyrics_show_translation: bool,
+    lyrics_translated_lines: Vec<String>,
+    lyrics_translate_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    lyrics_translated_key: String,
     lyric_anim_active: Option<usize>,
     lyric_anim_prev: Option<usize>,
     lyric_slide_t: f32,
@@ -384,6 +394,15 @@ impl RampApp {
             lyrics_target_y: 0.0,
             lyrics_manual_until: 0.0,
             lyrics_offsets: cfg.lyrics_offsets,
+            lyrics_display_mode: cfg.lyrics_display_mode,
+            lyrics_translate_lang: cfg.lyrics_translate_lang,
+            lyrics_romaji_default: cfg.lyrics_romaji_default,
+            lyrics_show_romaji: cfg.lyrics_romaji_default,
+            lyrics_romaji_lines: Vec::new(),
+            lyrics_show_translation: false,
+            lyrics_translated_lines: Vec::new(),
+            lyrics_translate_rx: None,
+            lyrics_translated_key: String::new(),
             lyric_anim_active: None,
             lyric_anim_prev: None,
             lyric_slide_t: 1.0,
@@ -569,7 +588,98 @@ impl RampApp {
             listenbrainz_enabled: self.listenbrainz_enabled,
             listenbrainz_token: self.listenbrainz_token.clone(),
             lyrics_offsets: self.lyrics_offsets.clone(),
+            lyrics_display_mode: self.lyrics_display_mode,
+            lyrics_translate_lang: self.lyrics_translate_lang,
+            lyrics_romaji_default: self.lyrics_romaji_default,
         }
+    }
+
+    fn lyrics_has_japanese(&self) -> bool {
+        self.lyrics
+            .lines
+            .iter()
+            .any(|l| contains_japanese(&l.text))
+    }
+
+    fn ensure_romaji_computed(&mut self) {
+        if self.lyrics_romaji_lines.len() != self.lyrics.lines.len() {
+            self.lyrics_romaji_lines = convert_lyrics_to_romaji(&self.lyrics.lines);
+        }
+    }
+
+    fn reset_lyrics_overlays(&mut self) {
+        self.lyrics_romaji_lines.clear();
+        self.lyrics_translated_lines.clear();
+        self.lyrics_translate_rx = None;
+        self.lyrics_translated_key.clear();
+        self.lyrics_show_translation = false;
+        self.lyrics_show_romaji = self.lyrics_romaji_default && self.lyrics_has_japanese();
+        if self.lyrics_show_romaji {
+            self.ensure_romaji_computed();
+        }
+    }
+
+    fn trigger_lyrics_translation(&mut self, ctx: &egui::Context, now: f64) {
+        if self.lyrics.is_empty() {
+            return;
+        }
+        let key = lyrics_cache_key(&self.lyrics.lines);
+        let target = self.lyrics_translate_lang.resolve_code(self.language);
+        let full_key = format!("{}_{}", key, target);
+        if self.lyrics_translated_key == full_key
+            && self.lyrics_translated_lines.len() == self.lyrics.lines.len()
+        {
+            self.lyrics_show_translation = true;
+            return;
+        }
+        let raw_lines: Vec<String> = self.lyrics.lines.iter().map(|l| l.text.clone()).collect();
+        self.lyrics_translated_key = full_key;
+        self.lyrics_translate_rx = Some(spawn_translate_lyrics(
+            raw_lines,
+            target.to_string(),
+            key,
+            ctx.clone(),
+        ));
+        self.show_notice(
+            tr(
+                self.language,
+                "Menerjemahkan lirik...",
+                "Translating lyrics...",
+            )
+            .to_string(),
+            now,
+        );
+    }
+
+    fn resolve_lyric_line_display(&self, idx: usize) -> (&str, Option<&str>) {
+        let orig = self
+            .lyrics
+            .lines
+            .get(idx)
+            .map(|l| l.text.as_str())
+            .unwrap_or("");
+        let primary = if self.lyrics_show_romaji {
+            self.lyrics_romaji_lines
+                .get(idx)
+                .map(|s| s.as_str())
+                .unwrap_or(orig)
+        } else {
+            orig
+        };
+        let trans = if self.lyrics_show_translation {
+            self.lyrics_translated_lines
+                .get(idx)
+                .map(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if self.lyrics_display_mode == LyricsDisplayMode::Replace {
+            if let Some(t) = trans {
+                return (t, None);
+            }
+        }
+        (primary, trans)
     }
 
     fn current_lyrics_offset(&self) -> f32 {
@@ -1090,6 +1200,7 @@ impl RampApp {
                     self.art_color_curr = decoded.dominant_color;
                     self.smtc_cover_url = decoded.smtc_cover_url;
                     self.lyrics = decoded.lyrics;
+                    self.reset_lyrics_overlays();
                     self.lyrics_scroll_y = 0.0;
                     self.lyrics_target_y = 0.0;
                     self.lyrics_manual_until = 0.0;
@@ -1134,6 +1245,23 @@ impl RampApp {
                             self.lyrics_search_error = Some(e);
                             self.lyrics_picker_open = true;
                         }
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.lyrics_translate_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.lyrics_translate_rx = None;
+                match res {
+                    Ok(lines) => {
+                        self.lyrics_translated_lines = lines;
+                        self.lyrics_show_translation = true;
+                    }
+                    Err(e) => {
+                        self.lyrics_translated_key.clear();
+                        let now = ctx.input(|i| i.time);
+                        self.show_notice(e, now);
                     }
                 }
             }
@@ -5003,6 +5131,7 @@ impl RampApp {
                     om.update_playback(true, true, Duration::ZERO);
                 }
                 self.lyrics = LyricsData::default();
+                self.reset_lyrics_overlays();
                 self.lyrics_scroll_y = 0.0;
                 self.lyrics_target_y = 0.0;
                 self.lyrics_manual_until = 0.0;
@@ -6613,6 +6742,85 @@ impl RampApp {
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                                if !self.lyrics.is_empty() {
+                                                    let translating =
+                                                        self.lyrics_translate_rx.is_some();
+                                                    let tr_active = self.lyrics_show_translation;
+                                                    if ui
+                                                        .add_enabled(
+                                                            !translating,
+                                                            egui::Button::new(
+                                                                egui::RichText::new(if translating {
+                                                                    "..."
+                                                                } else if tr_active {
+                                                                    tr(self.language, "🌐 Terjemahan ✓", "🌐 Translated ✓")
+                                                                } else {
+                                                                    tr(self.language, "🌐 Terjemahkan", "🌐 Translate")
+                                                                })
+                                                                .size(10.0)
+                                                                .strong()
+                                                                .color(if tr_active {
+                                                                    pal.text_on_accent
+                                                                } else {
+                                                                    acc_txt
+                                                                }),
+                                                            )
+                                                            .fill(if tr_active {
+                                                                acc_fill
+                                                            } else {
+                                                                pal.glass_pill
+                                                            })
+                                                            .rounding(egui::Rounding::same(8.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        if self.lyrics_show_translation {
+                                                            self.lyrics_show_translation = false;
+                                                        } else {
+                                                            self.trigger_lyrics_translation(ctx, time_now);
+                                                        }
+                                                    }
+                                                    if self.lyrics_has_japanese() {
+                                                        let rom_active = self.lyrics_show_romaji;
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(if rom_active {
+                                                                        "あ→A Romaji ✓"
+                                                                    } else {
+                                                                        "あ→A Romaji"
+                                                                    })
+                                                                    .size(10.0)
+                                                                    .strong()
+                                                                    .color(if rom_active {
+                                                                        pal.text_on_accent
+                                                                    } else {
+                                                                        acc_txt
+                                                                    }),
+                                                                )
+                                                                .fill(if rom_active {
+                                                                    acc_fill
+                                                                } else {
+                                                                    pal.glass_pill
+                                                                })
+                                                                .rounding(egui::Rounding::same(8.0)),
+                                                            )
+                                                            .on_hover_text(tr(
+                                                                self.language,
+                                                                "Ubah Kanji/Kana Jepang ke Romaji (Offline)",
+                                                                "Convert Japanese Kanji/Kana to Romaji (Offline)",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            if self.lyrics_show_romaji {
+                                                                self.lyrics_show_romaji = false;
+                                                            } else {
+                                                                self.ensure_romaji_computed();
+                                                                self.lyrics_show_romaji = true;
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 if self.lyrics.is_synced {
                                                     let cur_off = self.current_lyrics_offset();
                                                     if ui
@@ -6991,14 +7199,27 @@ impl RampApp {
                                                             ui.set_width(
                                                                 (line_w - 24.0 - slide_x).max(80.0),
                                                             );
+                                                            let (primary_txt, sub_trans) =
+                                                                self.resolve_lyric_line_display(i);
                                                             let mut rt =
-                                                                egui::RichText::new(&line.text)
+                                                                egui::RichText::new(primary_txt)
                                                                     .size(font_sz)
                                                                     .color(txt_col);
                                                             if focus > 0.45 {
                                                                 rt = rt.strong();
                                                             }
                                                             ui.add(egui::Label::new(rt).wrap());
+                                                            if let Some(tr_txt) = sub_trans {
+                                                                ui.add_space(2.0);
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(tr_txt)
+                                                                            .size((font_sz - 3.5).max(11.0))
+                                                                            .color(txt_col.gamma_multiply(0.75)),
+                                                                    )
+                                                                    .wrap(),
+                                                                );
+                                                            }
                                                         });
 
                                                     let r = row_frame.response.rect;
@@ -7597,6 +7818,80 @@ impl RampApp {
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
+                                                    if !self.lyrics.is_empty() {
+                                                        let translating =
+                                                            self.lyrics_translate_rx.is_some();
+                                                        let tr_active = self.lyrics_show_translation;
+                                                        if ui
+                                                            .add_enabled(
+                                                                !translating,
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(if translating {
+                                                                        "..."
+                                                                    } else if tr_active {
+                                                                        tr(lang, "🌐 Terjemahan ✓", "🌐 Translated ✓")
+                                                                    } else {
+                                                                        tr(lang, "🌐 Terjemahkan", "🌐 Translate")
+                                                                    })
+                                                                    .size(11.0)
+                                                                    .strong()
+                                                                    .color(if tr_active {
+                                                                        pal.text_on_accent
+                                                                    } else {
+                                                                        acc_txt
+                                                                    }),
+                                                                )
+                                                                .fill(if tr_active {
+                                                                    acc_fill
+                                                                } else {
+                                                                    pal.glass_pill
+                                                                })
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            if self.lyrics_show_translation {
+                                                                self.lyrics_show_translation = false;
+                                                            } else {
+                                                                self.trigger_lyrics_translation(ctx, time_now);
+                                                            }
+                                                        }
+                                                        if self.lyrics_has_japanese() {
+                                                            let rom_active = self.lyrics_show_romaji;
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new(if rom_active {
+                                                                            "あ→A Romaji ✓"
+                                                                        } else {
+                                                                            "あ→A Romaji"
+                                                                        })
+                                                                        .size(11.0)
+                                                                        .strong()
+                                                                        .color(if rom_active {
+                                                                            pal.text_on_accent
+                                                                        } else {
+                                                                            acc_txt
+                                                                        }),
+                                                                    )
+                                                                    .fill(if rom_active {
+                                                                        acc_fill
+                                                                    } else {
+                                                                        pal.glass_pill
+                                                                    })
+                                                                    .rounding(egui::Rounding::same(10.0)),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                if self.lyrics_show_romaji {
+                                                                    self.lyrics_show_romaji = false;
+                                                                } else {
+                                                                    self.ensure_romaji_computed();
+                                                                    self.lyrics_show_romaji = true;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     let searching = self.lrc_rx.is_some();
                                                     if ui
                                                         .add_enabled(
@@ -7764,9 +8059,11 @@ impl RampApp {
                                                         pal.text_primary.gamma_multiply(0.68)
                                                     };
                                                     let font_sz = if is_cur { 30.0 } else { 25.0 };
+                                                    let (primary_txt, sub_trans) =
+                                                        self.resolve_lyric_line_display(li);
                                                     let y_start = ui.cursor().top() - content_top;
                                                     let lbl = egui::Label::new(
-                                                        egui::RichText::new(&line.text)
+                                                        egui::RichText::new(primary_txt)
                                                             .strong()
                                                             .size(font_sz)
                                                             .color(txt_col),
@@ -7777,7 +8074,24 @@ impl RampApp {
                                                     } else {
                                                         egui::Sense::hover()
                                                     });
-                                                    let resp = ui.add(lbl);
+                                                    let mut resp = ui.add(lbl);
+                                                    if let Some(tr_txt) = sub_trans {
+                                                        ui.add_space(2.0);
+                                                        let sub_resp = ui.add(
+                                                            egui::Label::new(
+                                                                egui::RichText::new(tr_txt)
+                                                                    .size(if is_cur { 19.0 } else { 16.5 })
+                                                                    .color(txt_col.gamma_multiply(0.74)),
+                                                            )
+                                                            .wrap()
+                                                            .sense(if line.time_sec.is_some() {
+                                                                egui::Sense::click()
+                                                            } else {
+                                                                egui::Sense::hover()
+                                                            }),
+                                                        );
+                                                        resp = resp.union(sub_resp);
+                                                    }
                                                     let y_end = ui.cursor().top() - content_top;
                                                     if is_cur {
                                                         desired_center_y =
@@ -11401,6 +11715,7 @@ impl RampApp {
                             } else {
                                 parsed
                             };
+                            self.reset_lyrics_overlays();
                             self.lyrics_scroll_y = 0.0;
                             self.lyrics_target_y = 0.0;
                             self.lyrics_manual_until = 0.0;
@@ -13212,6 +13527,147 @@ impl RampApp {
                                                         .size(11.5)
                                                         .color(pal.text_muted),
                                                     );
+                                                }
+                                                ui.add_space(12.0);
+                                                ui.separator();
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    egui::RichText::new(tr(
+                                                        lang,
+                                                        "TERJEMAHAN LIRIK & ROMAJI JEPANG",
+                                                        "LYRICS TRANSLATION & JAPANESE ROMAJI",
+                                                    ))
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(pal.text_muted),
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(SPACE_SM, 6.0);
+                                                    ui.label(
+                                                        egui::RichText::new(tr(
+                                                            lang,
+                                                            "Tampilan Terjemahan:",
+                                                            "Translation Display:",
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                    );
+                                                    for (mode, lbl) in [
+                                                        (
+                                                            LyricsDisplayMode::DualLine,
+                                                            tr(
+                                                                lang,
+                                                                "2 Baris (Asli + Terjemahan)",
+                                                                "Dual-Line (Original + Translation)",
+                                                            ),
+                                                        ),
+                                                        (
+                                                            LyricsDisplayMode::Replace,
+                                                            tr(
+                                                                lang,
+                                                                "Ganti Teks (Terjemahan Saja)",
+                                                                "Replace Text (Translation Only)",
+                                                            ),
+                                                        ),
+                                                    ] {
+                                                        let active = self.lyrics_display_mode == mode;
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(lbl)
+                                                                        .size(11.5)
+                                                                        .color(if active {
+                                                                            pal.text_on_accent
+                                                                        } else {
+                                                                            pal.text_primary
+                                                                        }),
+                                                                )
+                                                                .fill(if active {
+                                                                    acc
+                                                                } else {
+                                                                    pal.glass_pill
+                                                                })
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.lyrics_display_mode = mode;
+                                                            self.simpan_config();
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(SPACE_SM, 6.0);
+                                                    ui.label(
+                                                        egui::RichText::new(tr(
+                                                            lang,
+                                                            "Bahasa Target Terjemahan:",
+                                                            "Target Translation Language:",
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                    );
+                                                    for tl in [
+                                                        LyricsTranslateLang::Auto,
+                                                        LyricsTranslateLang::Indonesian,
+                                                        LyricsTranslateLang::English,
+                                                    ] {
+                                                        let active = self.lyrics_translate_lang == tl;
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(tl.label(lang))
+                                                                        .size(11.5)
+                                                                        .color(if active {
+                                                                            pal.text_on_accent
+                                                                        } else {
+                                                                            pal.text_primary
+                                                                        }),
+                                                                )
+                                                                .fill(if active {
+                                                                    acc
+                                                                } else {
+                                                                    pal.glass_pill
+                                                                })
+                                                                .rounding(egui::Rounding::same(10.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.lyrics_translate_lang = tl;
+                                                            self.lyrics_translated_key.clear();
+                                                            self.simpan_config();
+                                                            if self.lyrics_show_translation {
+                                                                self.trigger_lyrics_translation(
+                                                                    ctx,
+                                                                    now_time,
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.lyrics_romaji_default,
+                                                        tr(
+                                                            lang,
+                                                            "Otomatis aktifkan Romaji untuk lagu Jepang (Offline Kanji → Romaji)",
+                                                            "Automatically enable Romaji for Japanese tracks (Offline Kanji → Romaji)",
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    if self.lyrics_romaji_default
+                                                        && self.lyrics_has_japanese()
+                                                    {
+                                                        self.ensure_romaji_computed();
+                                                        self.lyrics_show_romaji = true;
+                                                    }
+                                                    self.simpan_config();
                                                 }
                                                 ui.add_space(12.0);
                                                 ui.separator();

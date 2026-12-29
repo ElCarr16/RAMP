@@ -47,6 +47,61 @@ pub fn library_cache_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(LIBRARY_CACHE_FILE))
 }
 
+/// Direktori cache terjemahan lirik (`lyrics_cache`) berdampingan dengan `config.json`
+pub fn lyrics_cache_dir() -> PathBuf {
+    let cfg = config_file_path();
+    cfg.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("lyrics_cache"))
+        .unwrap_or_else(|| PathBuf::from("lyrics_cache"))
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
+pub enum LyricsDisplayMode {
+    DualLine,
+    Replace,
+}
+
+impl Default for LyricsDisplayMode {
+    fn default() -> Self {
+        Self::DualLine
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
+pub enum LyricsTranslateLang {
+    Auto,
+    Indonesian,
+    English,
+}
+
+impl Default for LyricsTranslateLang {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl LyricsTranslateLang {
+    pub fn resolve_code(&self, app_lang: AppLanguage) -> &'static str {
+        match self {
+            LyricsTranslateLang::Auto => match app_lang {
+                AppLanguage::Indonesian => "id",
+                AppLanguage::English => "en",
+            },
+            LyricsTranslateLang::Indonesian => "id",
+            LyricsTranslateLang::English => "en",
+        }
+    }
+
+    pub fn label(&self, app_lang: AppLanguage) -> &'static str {
+        match self {
+            LyricsTranslateLang::Auto => tr(app_lang, "Otomatis (Ikut Bahasa App)", "Auto (Follow App Language)"),
+            LyricsTranslateLang::Indonesian => "Indonesia (ID)",
+            LyricsTranslateLang::English => "English (EN)",
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
 pub enum RepeatMode {
     Off,
@@ -293,6 +348,12 @@ pub struct Config {
     pub listenbrainz_token: String,
     #[serde(default)]
     pub lyrics_offsets: HashMap<PathBuf, f32>,
+    #[serde(default)]
+    pub lyrics_display_mode: LyricsDisplayMode,
+    #[serde(default)]
+    pub lyrics_translate_lang: LyricsTranslateLang,
+    #[serde(default)]
+    pub lyrics_romaji_default: bool,
 }
 
 impl Default for Config {
@@ -330,6 +391,9 @@ impl Default for Config {
             listenbrainz_enabled: false,
             listenbrainz_token: String::new(),
             lyrics_offsets: HashMap::new(),
+            lyrics_display_mode: LyricsDisplayMode::DualLine,
+            lyrics_translate_lang: LyricsTranslateLang::Auto,
+            lyrics_romaji_default: false,
         }
     }
 }

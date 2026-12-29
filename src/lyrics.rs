@@ -396,3 +396,251 @@ pub fn embed_lyrics_to_track(audio_path: &Path, raw_lyrics: &str) -> Result<(), 
 
     Ok(())
 }
+
+/// Deteksi apakah teks mengandung karakter Jepang (Hiragana, Katakana, atau Kanji CJK)
+pub fn contains_japanese(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x309F // Hiragana
+                | 0x30A0..=0x30FF // Katakana
+                | 0x4E00..=0x9FFF // CJK Unified Ideographs
+                | 0x3400..=0x4DBF // CJK Extension A
+        )
+    })
+}
+
+fn jp_segmenter() -> Option<&'static lindera::segmenter::Segmenter> {
+    use lindera::dictionary::load_dictionary;
+    use lindera::mode::Mode;
+    use lindera::segmenter::Segmenter;
+    use std::sync::OnceLock;
+
+    static SEG: OnceLock<Option<Segmenter>> = OnceLock::new();
+    SEG.get_or_init(|| {
+        let dict = load_dictionary("embedded://ipadic").ok()?;
+        Some(Segmenter::new(Mode::Normal, dict, None))
+    })
+    .as_ref()
+}
+
+/// Konversi kalimat Jepang (Kanji + Hiragana + Katakana) menjadi Romaji 100% offline via IPADIC + wana_kana
+pub fn to_romaji_japanese(text: &str) -> String {
+    use std::borrow::Cow;
+    use wana_kana::ConvertJapanese;
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !contains_japanese(trimmed) {
+        return text.to_string();
+    }
+
+    let Some(seg) = jp_segmenter() else {
+        return trimmed.to_romaji();
+    };
+
+    let Ok(mut tokens) = seg.segment(Cow::Borrowed(trimmed)) else {
+        return trimmed.to_romaji();
+    };
+
+    let mut out = String::new();
+    let mut prev_is_punct_or_open = true;
+
+    for token in tokens.iter_mut() {
+        let surface = token.surface.to_string();
+        if surface.trim().is_empty() {
+            continue;
+        }
+        let details = token.details();
+        // Di IPADIC, index 7 adalah bacaan Katakana (mis. "キョウ" untuk "今日")
+        let reading = details
+            .get(7)
+            .copied()
+            .filter(|r| !r.is_empty() && *r != "*");
+
+        let piece = if let Some(katakana) = reading {
+            katakana.to_romaji()
+        } else if contains_japanese(&surface) {
+            surface.to_romaji()
+        } else {
+            surface
+        };
+
+        let is_close_punct = matches!(
+            piece.as_str(),
+            "," | "." | "!" | "?" | "。" | "、" | ")" | "]" | "」" | "』" | ":" | ";" | "~" | "…"
+        );
+        let is_open_punct = matches!(piece.as_str(), "(" | "[" | "「" | "『");
+
+        if !out.is_empty() && !prev_is_punct_or_open && !is_close_punct {
+            out.push(' ');
+        }
+        out.push_str(&piece);
+        prev_is_punct_or_open = is_open_punct;
+    }
+
+    if out.is_empty() {
+        trimmed.to_romaji()
+    } else {
+        out
+    }
+}
+
+/// Konversi seluruh baris lirik ke Romaji (mengembalikan Vec dengan panjang sama persis)
+pub fn convert_lyrics_to_romaji(lines: &[LyricLine]) -> Vec<String> {
+    lines.iter().map(|l| to_romaji_japanese(&l.text)).collect()
+}
+
+pub fn lyrics_cache_key(lines: &[LyricLine]) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    lines.len().hash(&mut h);
+    for l in lines {
+        l.text.hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
+fn translate_chunk_google(chunk: &str, target_lang: &str) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_read(Duration::from_secs(12))
+        .timeout_connect(Duration::from_secs(8))
+        .build();
+
+    let resp = agent
+        .get("https://translate.googleapis.com/translate_a/single")
+        .query("client", "gtx")
+        .query("sl", "auto")
+        .query("tl", target_lang)
+        .query("dt", "t")
+        .query("q", chunk)
+        .call()
+        .map_err(|e| format!("Gagal menghubungi layanan terjemahan: {e}"))?;
+
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Gagal membaca respons terjemahan: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Format respons terjemahan tidak valid: {e}"))?;
+
+    let mut out = String::new();
+    if let Some(arr) = val.get(0).and_then(|v| v.as_array()) {
+        for seg in arr {
+            if let Some(s) = seg.get(0).and_then(|v| v.as_str()) {
+                out.push_str(s);
+            }
+        }
+    }
+    if out.is_empty() {
+        Err("Hasil terjemahan kosong.".to_string())
+    } else {
+        Ok(out)
+    }
+}
+
+/// Terjemahkan baris lirik di background (cek cache disk dulu, baru fetch online)
+pub fn spawn_translate_lyrics(
+    lines: Vec<String>,
+    target_lang: String,
+    cache_key: String,
+    ctx: egui::Context,
+) -> Receiver<Result<Vec<String>, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let cache_dir = crate::models::lyrics_cache_dir();
+        let cache_file = cache_dir.join(format!("{}_{}.json", cache_key, target_lang));
+        if let Ok(raw) = fs::read_to_string(&cache_file) {
+            if let Ok(cached) = serde_json::from_str::<Vec<String>>(&raw) {
+                if cached.len() == lines.len() {
+                    let _ = tx.send(Ok(cached));
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        // Kelompokkan ke chunk <= 1400 karakter agar aman dari batas panjang URL
+        let mut translated_all = vec![String::new(); lines.len()];
+        let mut i = 0;
+        while i < lines.len() {
+            let mut batch_indices = Vec::new();
+            let mut batch_text = String::new();
+            while i < lines.len() {
+                let line = lines[i].trim();
+                let add_len = line.len() + 1;
+                if !batch_indices.is_empty() && batch_text.len() + add_len > 1400 {
+                    break;
+                }
+                if !batch_indices.is_empty() {
+                    batch_text.push('\n');
+                }
+                // Gunakan placeholder agar baris kosong tetap terjaga indeksnya
+                batch_text.push_str(if line.is_empty() { "♪" } else { line });
+                batch_indices.push(i);
+                i += 1;
+            }
+
+            match translate_chunk_google(&batch_text, &target_lang) {
+                Ok(joined) => {
+                    let parts: Vec<&str> = joined.split('\n').collect();
+                    for (k, &orig_idx) in batch_indices.iter().enumerate() {
+                        if lines[orig_idx].trim().is_empty() {
+                            translated_all[orig_idx] = String::new();
+                        } else if let Some(p) = parts.get(k) {
+                            translated_all[orig_idx] = p.trim().to_string();
+                        } else {
+                            translated_all[orig_idx] = lines[orig_idx].clone();
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        let _ = fs::create_dir_all(&cache_dir);
+        if let Ok(json) = serde_json::to_string(&translated_all) {
+            let _ = fs::write(&cache_file, json);
+        }
+
+        let _ = tx.send(Ok(translated_all));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_detection_and_offline_romaji_works() {
+        assert!(contains_japanese("今日はいい天気"));
+        assert!(contains_japanese("カタカナ"));
+        assert!(!contains_japanese("Hello World 123"));
+
+        let romaji = to_romaji_japanese("今日はいい天気");
+        let lower = romaji.to_lowercase();
+        assert!(
+            lower.contains("kyou") || lower.contains("tenki"),
+            "Unexpected romaji output: {romaji}"
+        );
+
+        let lines = vec![
+            LyricLine {
+                time_sec: Some(1.0),
+                text: "愛してる".to_string(),
+            },
+            LyricLine {
+                time_sec: Some(3.0),
+                text: "Just a test".to_string(),
+            },
+        ];
+        let conv = convert_lyrics_to_romaji(&lines);
+        assert_eq!(conv.len(), 2);
+        assert_eq!(conv[1], "Just a test");
+    }
+}
