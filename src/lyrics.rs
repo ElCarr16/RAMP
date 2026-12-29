@@ -498,7 +498,7 @@ pub fn lyrics_cache_key(lines: &[LyricLine]) -> String {
     for l in lines {
         l.text.hash(&mut h);
     }
-    format!("v2_{:016x}", h.finish())
+    format!("v3_{:016x}", h.finish())
 }
 
 /// Deteksi heuristik apakah lirik beraksara Latin sebenarnya adalah Romaji bahasa Jepang
@@ -516,7 +516,7 @@ pub fn looks_like_japanese_romaji(lines: &[String]) -> bool {
         return false;
     }
 
-    // Konversi lowercase ke Hiragana: kata Romaji Jepang akan nyaris habis menjadi Hiragana
+    // Konversi lowercase ke Hiragana: kata Romaji Jepang akan banyak berubah menjadi Hiragana
     let hira = lower.to_hiragana();
     let hira_count = hira
         .chars()
@@ -524,15 +524,12 @@ pub fn looks_like_japanese_romaji(lines: &[String]) -> bool {
         .count();
     let leftover_ascii = hira.chars().filter(|c| c.is_ascii_alphabetic()).count();
 
-    if hira_count == 0 || leftover_ascii * 100 > alpha_count * 18 {
-        return false;
-    }
-
     let jp_markers = [
-        "wa", "ga", "no", "ni", "wo", "mo", "kara", "made", "kimi", "boku", "watashi", "anata",
+        "wa", "ga", "no", "ni", "wo", "mo", "de", "to", "ka", "ne", "yo", "na", "kara", "made",
+        "kimi", "boku", "ore", "watashi", "anata", "ano", "kono", "sono", "mata", "dokka",
         "kokoro", "yume", "koi", "uta", "suki", "daisuki", "dakara", "zutto", "motto", "kitto",
         "sekai", "hikari", "sora", "kaze", "ame", "hana", "namida", "arigatou", "sayonara",
-        "ima", "ashita", "kyou",
+        "ima", "ashita", "kyou", "mirai", "koto",
     ];
     let mut marker_hits = 0usize;
     for w in lower.split(|c: char| !c.is_ascii_alphabetic()) {
@@ -541,7 +538,15 @@ pub fn looks_like_japanese_romaji(lines: &[String]) -> bool {
         }
     }
 
-    marker_hits >= 2 || leftover_ascii * 100 <= alpha_count * 6
+    if hira_count == 0 {
+        return false;
+    }
+
+    // Lolos jika hampir seluruh teks jadi Hiragana, ATAU mayoritas jadi Hiragana + banyak partikel Jepang
+    // (mengakomodasi lagu seperti "odoriko" yang punya "Tu-ru-ru-ru" atau sisipan kata Inggris)
+    (leftover_ascii * 100 <= alpha_count * 18 && marker_hits >= 2)
+        || (leftover_ascii * 100 <= alpha_count * 6)
+        || (leftover_ascii * 100 <= alpha_count * 40 && marker_hits >= 4)
 }
 
 fn translate_chunk_google(
@@ -707,6 +712,14 @@ mod tests {
             "Chiisana koi no uta wo utau yo".to_string(),
         ];
         assert!(looks_like_japanese_romaji(&romaji_lines));
+
+        let odoriko_lines = vec![
+            "Mawaridashita ano ko to boku no mirai ga".to_string(),
+            "Tomari dokka de mata yarinaosetara".to_string(),
+            "Tu-ru-ru-ru, tu-ru-ru-ru, tu-ru-ru".to_string(),
+            "Tu-ru-ru-ru, tu-ru-ru-ru, tu-ru-ru".to_string(),
+        ];
+        assert!(looks_like_japanese_romaji(&odoriko_lines));
 
         let english_lines = vec![
             "I'm only one call away".to_string(),
