@@ -498,10 +498,57 @@ pub fn lyrics_cache_key(lines: &[LyricLine]) -> String {
     for l in lines {
         l.text.hash(&mut h);
     }
-    format!("{:016x}", h.finish())
+    format!("v2_{:016x}", h.finish())
 }
 
-fn translate_chunk_google(chunk: &str, target_lang: &str) -> Result<String, String> {
+/// Deteksi heuristik apakah lirik beraksara Latin sebenarnya adalah Romaji bahasa Jepang
+pub fn looks_like_japanese_romaji(lines: &[String]) -> bool {
+    use wana_kana::ConvertJapanese;
+
+    if lines.iter().any(|l| contains_japanese(l)) {
+        return false;
+    }
+
+    let joined = lines.join(" ");
+    let lower = joined.to_lowercase();
+    let alpha_count = lower.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    if alpha_count < 20 {
+        return false;
+    }
+
+    // Konversi lowercase ke Hiragana: kata Romaji Jepang akan nyaris habis menjadi Hiragana
+    let hira = lower.to_hiragana();
+    let hira_count = hira
+        .chars()
+        .filter(|&c| matches!(c as u32, 0x3040..=0x309F))
+        .count();
+    let leftover_ascii = hira.chars().filter(|c| c.is_ascii_alphabetic()).count();
+
+    if hira_count == 0 || leftover_ascii * 100 > alpha_count * 18 {
+        return false;
+    }
+
+    let jp_markers = [
+        "wa", "ga", "no", "ni", "wo", "mo", "kara", "made", "kimi", "boku", "watashi", "anata",
+        "kokoro", "yume", "koi", "uta", "suki", "daisuki", "dakara", "zutto", "motto", "kitto",
+        "sekai", "hikari", "sora", "kaze", "ame", "hana", "namida", "arigatou", "sayonara",
+        "ima", "ashita", "kyou",
+    ];
+    let mut marker_hits = 0usize;
+    for w in lower.split(|c: char| !c.is_ascii_alphabetic()) {
+        if jp_markers.contains(&w) {
+            marker_hits += 1;
+        }
+    }
+
+    marker_hits >= 2 || leftover_ascii * 100 <= alpha_count * 6
+}
+
+fn translate_chunk_google(
+    chunk: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_read(Duration::from_secs(12))
         .timeout_connect(Duration::from_secs(8))
@@ -510,7 +557,7 @@ fn translate_chunk_google(chunk: &str, target_lang: &str) -> Result<String, Stri
     let resp = agent
         .get("https://translate.googleapis.com/translate_a/single")
         .query("client", "gtx")
-        .query("sl", "auto")
+        .query("sl", source_lang)
         .query("tl", target_lang)
         .query("dt", "t")
         .query("q", chunk)
@@ -559,15 +606,24 @@ pub fn spawn_translate_lyrics(
             }
         }
 
+        let is_romaji = looks_like_japanese_romaji(&lines);
+        let source_lang = if is_romaji { "ja" } else { "auto" };
+
         // Kelompokkan ke chunk <= 1400 karakter agar aman dari batas panjang URL
         let mut translated_all = vec![String::new(); lines.len()];
         let mut i = 0;
         while i < lines.len() {
+            use wana_kana::ConvertJapanese;
             let mut batch_indices = Vec::new();
             let mut batch_text = String::new();
             while i < lines.len() {
-                let line = lines[i].trim();
-                let add_len = line.len() + 1;
+                let raw_line = lines[i].trim();
+                let prepared = if is_romaji && !raw_line.is_empty() {
+                    raw_line.to_lowercase().to_hiragana()
+                } else {
+                    raw_line.to_string()
+                };
+                let add_len = prepared.len() + 1;
                 if !batch_indices.is_empty() && batch_text.len() + add_len > 1400 {
                     break;
                 }
@@ -575,12 +631,12 @@ pub fn spawn_translate_lyrics(
                     batch_text.push('\n');
                 }
                 // Gunakan placeholder agar baris kosong tetap terjaga indeksnya
-                batch_text.push_str(if line.is_empty() { "♪" } else { line });
+                batch_text.push_str(if prepared.is_empty() { "♪" } else { &prepared });
                 batch_indices.push(i);
                 i += 1;
             }
 
-            match translate_chunk_google(&batch_text, &target_lang) {
+            match translate_chunk_google(&batch_text, source_lang, &target_lang) {
                 Ok(joined) => {
                     let parts: Vec<&str> = joined.split('\n').collect();
                     for (k, &orig_idx) in batch_indices.iter().enumerate() {
@@ -642,5 +698,26 @@ mod tests {
         let conv = convert_lyrics_to_romaji(&lines);
         assert_eq!(conv.len(), 2);
         assert_eq!(conv[1], "Just a test");
+    }
+
+    #[test]
+    fn romaji_detection_distinguishes_romaji_from_english_and_indonesian() {
+        let romaji_lines = vec![
+            "Kimi no koto ga suki dakara".to_string(),
+            "Chiisana koi no uta wo utau yo".to_string(),
+        ];
+        assert!(looks_like_japanese_romaji(&romaji_lines));
+
+        let english_lines = vec![
+            "I'm only one call away".to_string(),
+            "I'll be there to save the day".to_string(),
+        ];
+        assert!(!looks_like_japanese_romaji(&english_lines));
+
+        let indo_lines = vec![
+            "Membangun dan menghancurkan".to_string(),
+            "Semua yang telah kita lewati bersama".to_string(),
+        ];
+        assert!(!looks_like_japanese_romaji(&indo_lines));
     }
 }
