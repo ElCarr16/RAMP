@@ -187,6 +187,7 @@ pub struct RampApp {
     settings_cat: u8,
     last_listen_save_secs: u64,
     pending_restore_track: Option<(PathBuf, f32)>,
+    shuffle_bag: Vec<usize>,
 
     // Navigasi & Pencarian
     tab_aktif: NavTab,
@@ -408,6 +409,7 @@ impl RampApp {
             settings_cat: 0,
             last_listen_save_secs: cfg.total_listening_secs,
             pending_restore_track,
+            shuffle_bag: Vec::new(),
             tab_aktif: NavTab::SemuaLagu,
             grup_dipilih: None,
             folder_tree_mode: false,
@@ -1058,6 +1060,7 @@ impl RampApp {
         self.play_queue = (0..self.playlist.len()).collect();
         self.queue_pos = self.index_aktif;
         self.play_history.clear();
+        self.shuffle_bag.clear();
 
         if self.index_aktif.is_none() {
             self.sink.clear();
@@ -4535,6 +4538,12 @@ impl RampApp {
             self.play_queue = (0..self.playlist.len()).collect();
             self.queue_pos = Some(track_idx);
         }
+        self.shuffle_bag = self
+            .play_queue
+            .iter()
+            .copied()
+            .filter(|&i| i != track_idx)
+            .collect();
         self.putar_lagu_internal(ctx, track_idx, true);
     }
 
@@ -4574,8 +4583,30 @@ impl RampApp {
                 self.vinyl_swap_anim = 0.0;
                 self.np_swipe_dx = 0.0;
                 self.np_slide_t = 0.0;
-                if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
+                if let Some(cur) = self.queue_pos {
+                    if cur + 1 < self.play_queue.len() && self.play_queue[cur + 1] == index {
+                        self.queue_pos = Some(cur + 1);
+                    } else if self.repeat == RepeatMode::All
+                        && cur + 1 >= self.play_queue.len()
+                        && self.play_queue.first() == Some(&index)
+                    {
+                        self.queue_pos = Some(0);
+                    } else if self.play_queue.get(cur).copied() != Some(index) {
+                        self.queue_pos = self.play_queue.iter().position(|&i| i == index);
+                    }
+                } else if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
                     self.queue_pos = Some(pos);
+                }
+
+                // Kelola shuffle bag agar seluruh lagu diputar merata tanpa berulang sebelum siklus baru
+                self.shuffle_bag.retain(|&i| i != index);
+                if self.shuffle_bag.is_empty() && self.play_queue.len() > 1 {
+                    self.shuffle_bag = self
+                        .play_queue
+                        .iter()
+                        .copied()
+                        .filter(|&i| i != index)
+                        .collect();
                 }
                 self.sync_replay_gain_for_active();
                 if record_history {
@@ -4670,7 +4701,17 @@ impl RampApp {
 
         if self.shuffle {
             if total == 1 {
-                return Some(queue[0]);
+                return if self.repeat == RepeatMode::All || manual_next {
+                    Some(queue[0])
+                } else {
+                    None
+                };
+            }
+            if !self.shuffle_bag.is_empty() {
+                return Some(self.shuffle_bag[fastrand::usize(0..self.shuffle_bag.len())]);
+            }
+            if self.repeat != RepeatMode::All && !manual_next {
+                return None;
             }
             let mut pick = queue[fastrand::usize(0..total)];
             let mut tries = 0;
