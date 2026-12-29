@@ -12146,11 +12146,15 @@ impl eframe::App for RampApp {
                                     .max_rect(center_rect)
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                             );
-                            center_child.set_clip_rect(center_rect.intersect(ui.clip_rect()));
+                            center_child.set_clip_rect(
+                                center_rect
+                                    .expand2(egui::vec2(4.0, 6.0))
+                                    .intersect(ui.clip_rect()),
+                            );
                             {
                                 let ui = &mut center_child;
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.allocate_ui(egui::vec2(center_w, 38.0), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.allocate_ui(egui::vec2(center_w, 40.0), |ui| {
                                     ui.horizontal_centered(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
                                                     let group_w = 30.0

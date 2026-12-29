@@ -596,24 +596,34 @@ pub fn ramp_oneui_seek_bar(
         );
     }
 
-    // 4. Pratinjau tooltip waktu kaca saat hover / drag
+    // 4. Pratinjau tooltip waktu kaca saat hover / drag (di layer Tooltip agar tidak terpotong & tidak menutupi tombol Play)
     if enabled && (response.hovered() || response.dragged()) {
         if let Some(pos) = hover_pos.or_else(|| response.interact_pointer_pos()) {
             let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             let hover_sec = min + t * (max - min);
             let label = format_durasi(Duration::from_secs_f32(hover_sec));
+            let is_mini_win = ui.ctx().screen_rect().height() < 260.0;
+            let tip_y = if is_mini_win {
+                rect.top() - 12.0
+            } else {
+                rect.bottom() + 11.0
+            };
             let tip_pos = egui::pos2(
                 pos.x.clamp(rect.left() + 24.0, rect.right() - 24.0),
-                rect.top() - 12.0,
+                tip_y,
             );
             let tip_rect = egui::Rect::from_center_size(tip_pos, egui::vec2(48.0, 20.0));
-            painter.rect(
+            let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                ui.id().with("oneui_seek_tip"),
+            ));
+            tip_painter.rect(
                 tip_rect,
                 egui::Rounding::same(7.0),
                 pal.glass_modal,
                 egui::Stroke::new(1.0_f32, pal.glass_border_strong),
             );
-            painter.text(
+            tip_painter.text(
                 tip_pos,
                 egui::Align2::CENTER_CENTER,
                 label,
