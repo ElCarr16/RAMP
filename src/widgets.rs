@@ -604,7 +604,8 @@ pub fn ramp_oneui_seek_bar(
     if enabled && (response.hovered() || response.dragged()) {
         if let Some(pos) = hover_pos.or_else(|| response.interact_pointer_pos()) {
             let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-            let hover_sec = min + t * (max - min);
+            let hover_sec = (min + t * (max - min)).max(0.0);
+            let hover_sec = if hover_sec.is_finite() { hover_sec } else { 0.0 };
             let label = format_durasi(Duration::from_secs_f32(hover_sec));
             let is_mini_win = ui.ctx().screen_rect().height() < 260.0;
             let tip_y = if is_mini_win {
@@ -659,7 +660,6 @@ pub fn ramp_seek_bar(
     };
     let (rect, mut response) = ui.allocate_exact_size(desired_size, sense);
 
-    let hover_pos = response.hover_pos();
     if enabled && (response.clicked() || response.dragged()) {
         if let Some(pos) = response.interact_pointer_pos() {
             let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -731,32 +731,6 @@ pub fn ramp_seek_bar(
             knob_r,
             egui::Stroke::new(1.5_f32, acc_fill),
         );
-    }
-
-    if enabled && response.hovered() && !response.dragged() {
-        if let Some(pos) = hover_pos {
-            let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-            let hover_sec = min + t * (max - min);
-            let label = format_durasi(Duration::from_secs_f32(hover_sec));
-            let tip_pos = egui::pos2(
-                pos.x.clamp(rect.left() + 20.0, rect.right() - 20.0),
-                rect.top() - 12.0,
-            );
-            let tip_rect = egui::Rect::from_center_size(tip_pos, egui::vec2(46.0, 19.0));
-            painter.rect(
-                tip_rect,
-                egui::Rounding::same(6.0),
-                pal.glass_modal,
-                egui::Stroke::new(1.0_f32, pal.glass_border_strong),
-            );
-            painter.text(
-                tip_pos,
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::monospace(10.0),
-                pal.text_primary,
-            );
-        }
     }
 
     response
