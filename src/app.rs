@@ -9,8 +9,8 @@ use crate::library::{
     save_library_cache_async, save_track_tags, spawn_library_scan, spawn_now_playing_art,
 };
 use crate::library_views::{
-    TrackViewAction, attach_track_context_menu, paint_zoom_toast, render_poweramp_categories,
-    render_poweramp_tracks,
+    TrackViewAction, attach_track_context_menu, paint_zoom_toast, render_library_categories,
+    render_library_tracks,
 };
 use crate::lyrics::{
     LrcCandidate, LrcSearchResult, LyricsData, embed_lyrics_to_track, load_lyrics_for_track,
@@ -741,7 +741,7 @@ impl RampApp {
         self.simpan_config();
     }
 
-    /// Simpan asal tab/playlist/album/folder tempat lagu mulai diputar (ala Poweramp)
+    /// Simpan asal tab/playlist/album/folder tempat lagu mulai diputar
     fn capture_playing_source(&mut self) {
         if self.tab_aktif != NavTab::NowPlaying && self.tab_aktif != NavTab::Pengaturan {
             self.playing_source_tab = Some(self.tab_aktif);
@@ -752,7 +752,7 @@ impl RampApp {
         }
     }
 
-    /// Buka layar Now Playing sambil mengingat tab, playlist, atau grup/album asal (ala Poweramp)
+    /// Buka layar Now Playing sambil mengingat tab, playlist, atau grup/album asal
     fn enter_now_playing(&mut self) {
         if self.tab_aktif != NavTab::NowPlaying {
             self.prev_tab_before_np = self.tab_aktif;
@@ -2472,8 +2472,8 @@ impl RampApp {
                         )
                         .on_hover_text(tr(
                             lang,
-                            "Ekspor format universal .m3u8 (Poweramp, VLC, Android, PC)",
-                            "Export universal .m3u8 format (Poweramp, VLC, Android, PC)",
+                            "Ekspor format universal .m3u8 (VLC, Foobar2000, Android, PC)",
+                            "Export universal .m3u8 format (VLC, Foobar2000, Android, PC)",
                         ))
                         .clicked()
                     {
@@ -2485,7 +2485,7 @@ impl RampApp {
 
         ui.add_space(SPACE_SM);
 
-        // === TOOLBAR PENCARIAN & ZOOM POWERAMP (KONSISTEN DENGAN SEMUA LAGU / FAVORIT) ===
+        // === TOOLBAR PENCARIAN & ZOOM TAMPILAN (KONSISTEN DENGAN SEMUA LAGU / FAVORIT) ===
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 34.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -2928,7 +2928,10 @@ impl RampApp {
             return;
         }
 
-        if self.list_view_mode != ListViewMode::DetailList {
+        if matches!(
+            self.list_view_mode,
+            ListViewMode::CompactColumns | ListViewMode::SmallGrid | ListViewMode::LargeGrid
+        ) {
             if filtered_playable.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
@@ -2943,7 +2946,7 @@ impl RampApp {
                 });
                 return;
             }
-            let act = render_poweramp_tracks(
+            let act = render_library_tracks(
                 ui,
                 self.list_view_mode,
                 self.view_zoom_visual,
@@ -2993,7 +2996,11 @@ impl RampApp {
         let mut move_to_bottom: Option<usize> = None;
         let mut remove_entry: Option<usize> = None;
         let mut drop_target_pos: Option<usize> = None;
-        let row_h = 52.0;
+        let row_h = match self.list_view_mode {
+            ListViewMode::CompactList => 42.0,
+            ListViewMode::CoverList => 64.0,
+            _ => 52.0,
+        };
 
         let drag_src = self.pl_drag_src;
         let pointer_pos = ui.input(|i| {
@@ -3036,7 +3043,7 @@ impl RampApp {
                     let row_hovered = resp.hovered()
                         || pointer_pos.map(|p| rect.contains(p)).unwrap_or(false);
 
-                    // Hitung posisi sisipan saat drag berlangsung (ala Poweramp / YouTube Music)
+                    // Hitung posisi sisipan saat drag berlangsung
                     if drag_src.is_some() {
                         if let Some(pp) = pointer_pos {
                             if pp.y >= rect.top() - 4.0 && pp.y <= rect.bottom() + 4.0 {
@@ -3095,7 +3102,7 @@ impl RampApp {
                     child.set_clip_rect(inner.intersect(ui.clip_rect()));
                     child.spacing_mut().item_spacing.x = SPACE_SM;
 
-                    // Pegangan Drag 6-titik (⋮⋮) ala Poweramp & YouTube Music
+                    // Pegangan Drag 6-titik (⋮⋮)
                     if allow_drag {
                         let (grip_r, grip_resp) =
                             child.allocate_exact_size(egui::vec2(22.0, 34.0), egui::Sense::drag());
@@ -4367,7 +4374,7 @@ impl RampApp {
             }
         }
 
-        // Animasi spring-ease untuk zoom tampilan Poweramp & transisi perpindahan view
+        // Animasi spring-ease untuk zoom tampilan & transisi perpindahan view
         let target_zoom = self.list_view_mode.index() as f32;
         let z_diff = target_zoom - self.view_zoom_visual;
         if z_diff.abs() < 0.004 {
@@ -6153,7 +6160,7 @@ impl RampApp {
         }
     }
 
-    /// Hero Album Art dengan aura glow dominan reaktif audio, cross-fade halus, & gestur swipe Poweramp
+    /// Hero Album Art dengan aura glow dominan reaktif audio, cross-fade halus, & gestur swipe
     fn render_np_hero_art(
         &mut self,
         ui: &mut egui::Ui,
@@ -8487,8 +8494,8 @@ impl RampApp {
                                         ui.label(
                                             egui::RichText::new(tr(
                                                 lang,
-                                                "Pilih dari file lokal atau cari online ala Poweramp",
-                                                "Pick a local file or search online Poweramp-style",
+                                                "Pilih dari file lokal atau cari online",
+                                                "Pick a local file or search online",
                                             ))
                                             .size(10.5)
                                             .color(pal.text_muted),
@@ -9699,8 +9706,8 @@ impl RampApp {
             ui.label(
                 egui::RichText::new(tr(
                     lang,
-                    "• Konfigurasi Lengkap ala Poweramp",
-                    "• Complete Poweramp-Style Configuration",
+                    "• Konfigurasi Audio & Tampilan Lengkap",
+                    "• Complete Audio & UI Configuration",
                 ))
                 .size(12.0)
                 .color(pal.text_muted),
@@ -11644,7 +11651,7 @@ impl eframe::App for RampApp {
             self.mulai_scan_async(ctx);
         }
 
-        // Shortcut Keyboard & Zoom Pustaka ala Poweramp (Ctrl+Scroll / Ctrl+= / Ctrl+-)
+        // Shortcut Keyboard & Zoom Pustaka (Ctrl+Scroll / Ctrl+= / Ctrl+-)
         let now_time = ctx.input(|i| i.time);
         if self.tab_aktif != NavTab::NowPlaying {
             let ctrl_held = ctx.input(|i| i.modifiers.ctrl);
@@ -12020,8 +12027,8 @@ impl eframe::App for RampApp {
                                             .clone()
                                             .on_hover_text(tr(
                                                 self.language,
-                                                "Klik untuk melihat Audio Signal Path (Poweramp Audio Info)",
-                                                "Click to view Audio Signal Path (Poweramp Audio Info)",
+                                                "Klik untuk melihat Audio Signal Path",
+                                                "Click to view Audio Signal Path",
                                             ))
                                             .clicked()
                                         {
@@ -12868,7 +12875,12 @@ impl eframe::App for RampApp {
                                                         ui.spinner();
                                                         ui.label(
                                                             egui::RichText::new(format!(
-                                                                "Memindai... ({})",
+                                                                "{} ({})",
+                                                                tr(
+                                                                    self.language,
+                                                                    "Memindai...",
+                                                                    "Scanning...",
+                                                                ),
                                                                 self.scan_progress
                                                             ))
                                                             .size(11.0)
@@ -13080,7 +13092,7 @@ impl eframe::App for RampApp {
                         return;
                     }
 
-                    // --- BARIS HEADER 1: SEARCH GLASS PILL + ZOOM VIEW POWERAMP + SORT + ARAH ---
+                    // --- BARIS HEADER 1: SEARCH GLASS PILL + ZOOM VIEW + SORT + ARAH ---
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), 34.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -13151,7 +13163,7 @@ impl eframe::App for RampApp {
                                     );
                                 });
 
-                            // Kontrol Zoom 6-Tingkat ala Poweramp
+                            // Kontrol Zoom 6-Tingkat
                             if let Some(new_view) = ramp_view_mode_control(
                                 ui,
                                 self.list_view_mode,
@@ -13498,7 +13510,7 @@ impl eframe::App for RampApp {
                         ui.add_space((1.0 - trans_eased) * 7.0);
                     }
 
-                    // === MODE 1: KATEGORI ZOOMABLE ALA POWERAMP (FOLDER / ARTIS / ALBUM / GENRE) ===
+                    // === MODE 1: KATEGORI ZOOMABLE (FOLDER / ARTIS / ALBUM / GENRE) ===
                     if is_group_grid {
                         if self.tab_aktif == NavTab::Folder && self.folder_tree_mode {
                             self.render_folder_tree_view(ui, ctx, &pal);
@@ -13509,7 +13521,7 @@ impl eframe::App for RampApp {
                             matches!(self.tab_aktif, NavTab::Album | NavTab::Artis);
                         let is_artist_tab = self.tab_aktif == NavTab::Artis;
 
-                        if let Some(chosen) = render_poweramp_categories(
+                        if let Some(chosen) = render_library_categories(
                             ui,
                             self.list_view_mode,
                             self.view_zoom_visual,
@@ -13519,6 +13531,7 @@ impl eframe::App for RampApp {
                             &mut self.thumb_cache,
                             self.accent,
                             &pal,
+                            self.language,
                         ) {
                             self.grup_dipilih = Some(chosen);
                             self.view_transition = 0.0;
@@ -13527,18 +13540,41 @@ impl eframe::App for RampApp {
                         return;
                     }
 
-                    // === MODE 2: DAFTAR LAGU (6 TINGKAT TAMPILAN ZOOMABLE ALA POWERAMP) ===
+                    // === MODE 2: DAFTAR LAGU (6 TINGKAT TAMPILAN ZOOMABLE) ===
                     if self.cached_visible_tracks.is_empty() {
                         ui.centered_and_justified(|ui| {
                             ui.label(
                                 egui::RichText::new(if !self.cari.is_empty() {
-                                    format!("Tidak ada lagu yang cocok dengan \"{}\".", self.cari)
+                                    format!(
+                                        "{} \"{}\".",
+                                        tr(
+                                            self.language,
+                                            "Tidak ada lagu yang cocok dengan",
+                                            "No tracks matching",
+                                        ),
+                                        self.cari
+                                    )
                                 } else if self.tab_aktif == NavTab::Favorit {
-                                    "Belum ada lagu favorit. Klik ikon hati pada lagu untuk menambahkannya.".to_string()
+                                    tr(
+                                        self.language,
+                                        "Belum ada lagu favorit. Klik ikon hati pada lagu untuk menambahkannya.",
+                                        "No favorite tracks yet. Click the heart icon on any track to add it.",
+                                    )
+                                    .to_string()
                                 } else if self.tab_aktif == NavTab::Riwayat {
-                                    "Belum ada riwayat pemutaran.".to_string()
+                                    tr(
+                                        self.language,
+                                        "Belum ada riwayat pemutaran.",
+                                        "No playback history yet.",
+                                    )
+                                    .to_string()
                                 } else {
-                                    "Tidak ada lagu di kategori ini.".to_string()
+                                    tr(
+                                        self.language,
+                                        "Tidak ada lagu di kategori ini.",
+                                        "No tracks in this category.",
+                                    )
+                                    .to_string()
                                 })
                                 .color(pal.text_secondary),
                             );
@@ -13548,7 +13584,7 @@ impl eframe::App for RampApp {
 
                     if self.list_view_mode != ListViewMode::DetailList {
                         let visible = self.cached_visible_tracks.clone();
-                        let act = render_poweramp_tracks(
+                        let act = render_library_tracks(
                             ui,
                             self.list_view_mode,
                             self.view_zoom_visual,

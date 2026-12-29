@@ -92,11 +92,11 @@ pub fn attach_track_context_menu(
     });
 }
 
-/// Render tampilan daftar lagu Poweramp untuk mode:
+/// Render tampilan daftar lagu untuk mode:
 /// CompactColumns, CompactList, CoverList, SmallGrid, LargeGrid
 /// (DetailList tetap ditangani oleh daftar bergrup + rel A-Z di app.rs)
 #[allow(clippy::too_many_arguments)]
-pub fn render_poweramp_tracks(
+pub fn render_library_tracks(
     ui: &mut egui::Ui,
     mode: ListViewMode,
     zoom_visual: f32,
@@ -124,7 +124,7 @@ pub fn render_poweramp_tracks(
     let acc_txt = accent.text_accent(pal.mode);
 
     match mode {
-        // === LEVEL 1: MULTI-KOLOM PADAT (2-3 KOLOM, SEPERTI POWERAMP 00:00) ===
+        // === LEVEL 1: MULTI-KOLOM PADAT (2-3 KOLOM) ===
         ListViewMode::CompactColumns => {
             let gap_x = 10.0;
             let gap_y = 4.0;
@@ -177,7 +177,7 @@ pub fn render_poweramp_tracks(
                                         egui::Stroke::new(1.0_f32, pal.glass_border),
                                     );
                                 } else {
-                                    // Garis pembatas tipis di bawah baris seperti Poweramp
+                                    // Garis pembatas tipis di bawah baris
                                     ui.painter().line_segment(
                                         [
                                             egui::pos2(rect.left() + 8.0, rect.bottom()),
@@ -248,7 +248,7 @@ pub fn render_poweramp_tracks(
                 });
         }
 
-        // === LEVEL 2: DAFTAR 1 BARIS RINGKAS (SEPERTI POWERAMP 00:02) ===
+        // === LEVEL 2: DAFTAR 1 BARIS RINGKAS ===
         ListViewMode::CompactList => {
             let row_h = 34.0;
             let total = visible_indices.len();
@@ -368,7 +368,7 @@ pub fn render_poweramp_tracks(
                 });
         }
 
-        // === LEVEL 4: DAFTAR + THUMBNAIL COVER 56x56 (SEPERTI POWERAMP 00:04) ===
+        // === LEVEL 4: DAFTAR + THUMBNAIL COVER 56x56 ===
         ListViewMode::CoverList => {
             let z_offset = (zoom_visual - 3.0).clamp(-0.6, 0.6);
             let row_h = (74.0 + z_offset * 12.0).round();
@@ -760,9 +760,9 @@ pub fn render_poweramp_tracks(
     action
 }
 
-/// Render tampilan kategori (Folder / Artis / Album / Genre) yang ikut zoom ala Poweramp
+/// Render tampilan kategori (Folder / Artis / Album / Genre) yang ikut zoom
 #[allow(clippy::too_many_arguments)]
-pub fn render_poweramp_categories(
+pub fn render_library_categories(
     ui: &mut egui::Ui,
     mode: ListViewMode,
     zoom_visual: f32,
@@ -772,10 +772,16 @@ pub fn render_poweramp_categories(
     thumb_cache: &mut ThumbCache,
     accent: AccentTheme,
     pal: &ThemePalette,
+    lang: AppLanguage,
 ) -> Option<String> {
     if groups.is_empty() {
         ui.label(
-            egui::RichText::new("Tidak ada kategori yang cocok.").color(pal.text_secondary),
+            egui::RichText::new(tr(
+                lang,
+                "Tidak ada kategori yang cocok.",
+                "No matching categories.",
+            ))
+            .color(pal.text_secondary),
         );
         return None;
     }

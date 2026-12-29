@@ -151,7 +151,7 @@ pub fn paint_spotify_intro_dots(
     }
 }
 
-/// Kontrol zoom 6-tingkat tampilan pustaka ala Poweramp (`- | Mode | +`)
+/// Kontrol zoom 6-tingkat tampilan pustaka (`- | Mode | +`)
 pub fn ramp_view_mode_control(
     ui: &mut egui::Ui,
     current: ListViewMode,

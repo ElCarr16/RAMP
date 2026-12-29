@@ -192,7 +192,7 @@ pub enum QualityTier {
     HiRes = 3,
 }
 
-/// 6 tingkat kepadatan tampilan pustaka ala Poweramp (zoomable via tombol atau Ctrl+Scroll)
+/// 6 tingkat kepadatan tampilan pustaka (zoomable via tombol atau Ctrl+Scroll)
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Debug)]
 pub enum ListViewMode {
     CompactColumns, // 0: Daftar 2-3 kolom padat

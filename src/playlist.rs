@@ -13,7 +13,7 @@ pub fn unix_now_secs() -> u64 {
 }
 
 /// Entri lagu portabel di dalam playlist: menyimpan path asli SEKALIGUS metadata identitas
-/// agar tetap cocok saat dipindah antar folder, drive, atau perangkat (Windows/Android/Poweramp).
+/// agar tetap cocok saat dipindah antar folder, drive, atau perangkat (Windows/Android/PC).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlaylistEntry {
@@ -537,7 +537,7 @@ fn parse_m3u_playlist(raw: &str, default_name: &str) -> (String, Vec<PlaylistEnt
     (name, entries)
 }
 
-/// Ekspor playlist ke format universal `.m3u8` (kompatibel Poweramp, VLC, Foobar2000, Android, PC)
+/// Ekspor playlist ke format universal `.m3u8` (kompatibel VLC, Foobar2000, Android, PC)
 /// dengan metadata `#EXTINF` & `#EXTALB` agar bisa dicocokkan lintas-path saat diimpor ulang.
 pub fn export_playlist_m3u8(
     playlist: &UserPlaylist,
