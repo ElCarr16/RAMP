@@ -203,3 +203,44 @@ fn fetch_covers_blocking(query: &str) -> Result<Vec<OnlineCoverCandidate>, Strin
     }
     Ok(out)
 }
+
+/// Kirim scrobble pemutaran ke ListenBrainz API di background thread
+pub fn spawn_listenbrainz_submit(
+    token: String,
+    artist: String,
+    title: String,
+    album: String,
+    duration_ms: u64,
+) {
+    let tok = token.trim().to_string();
+    if tok.is_empty() || title.trim().is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let payload = serde_json::json!({
+            "listen_type": "single",
+            "payload": [{
+                "listened_at": now_unix,
+                "track_metadata": {
+                    "artist_name": artist,
+                    "track_name": title,
+                    "release_name": album,
+                    "additional_info": {
+                        "media_player": "RAMP",
+                        "media_player_version": "0.1.4",
+                        "duration_ms": duration_ms
+                    }
+                }
+            }]
+        });
+        let _ = ureq::post("https://api.listenbrainz.org/1/submit-listens")
+            .set("Authorization", &format!("Token {}", tok))
+            .set("Content-Type", "application/json")
+            .timeout(Duration::from_secs(6))
+            .send_string(&payload.to_string());
+    });
+}

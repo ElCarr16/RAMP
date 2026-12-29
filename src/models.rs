@@ -80,6 +80,7 @@ pub enum NowPlayingMode {
     Cover,
     Vinyl,
     VuMeter,
+    Spectrum,
     Lyrics,
 }
 
@@ -95,14 +96,16 @@ impl NowPlayingMode {
             NowPlayingMode::Cover => "Cover",
             NowPlayingMode::Vinyl => "Vinyl",
             NowPlayingMode::VuMeter => "VU Meter",
+            NowPlayingMode::Spectrum => "Spectrum",
             NowPlayingMode::Lyrics => tr(lang, "Lirik & Info", "Lyrics & Info"),
         }
     }
 
-    pub const ALL: [NowPlayingMode; 4] = [
+    pub const ALL: [NowPlayingMode; 5] = [
         NowPlayingMode::Cover,
         NowPlayingMode::Vinyl,
         NowPlayingMode::VuMeter,
+        NowPlayingMode::Spectrum,
         NowPlayingMode::Lyrics,
     ];
 }
@@ -284,6 +287,10 @@ pub struct Config {
     pub language: AppLanguage,
     pub last_played_path: Option<PathBuf>,
     pub last_played_pos_secs: f32,
+    pub ui_scale: f32,
+    pub auto_watch_folders: bool,
+    pub listenbrainz_enabled: bool,
+    pub listenbrainz_token: String,
 }
 
 impl Default for Config {
@@ -316,6 +323,10 @@ impl Default for Config {
             language: AppLanguage::Indonesian,
             last_played_path: None,
             last_played_pos_secs: 0.0,
+            ui_scale: 1.0,
+            auto_watch_folders: true,
+            listenbrainz_enabled: false,
+            listenbrainz_token: String::new(),
         }
     }
 }
