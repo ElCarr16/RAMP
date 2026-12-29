@@ -5786,6 +5786,7 @@ impl RampApp {
         });
 
         // --- TOP HEADER BAR: STATUS LIVE + POSISI ANTREAN (kiri) + MODE SWITCHER GLASS PILL (kanan) ---
+        if !self.is_fullscreen {
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 32.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -5913,6 +5914,7 @@ impl RampApp {
         );
 
         ui.add_space(SPACE_MD);
+        }
 
         let Some(active_idx) = self.index_aktif else {
             ui.centered_and_justified(|ui| {
@@ -7659,8 +7661,8 @@ impl RampApp {
         let lang = self.language;
         let full_rect = ui.max_rect();
 
-        // Latar belakang adaptif warna dominan album art ala Spotify
-        let dom = self.art_color_curr.unwrap_or(acc_fill);
+        // Latar belakang adaptif warna dominan album art ala Spotify (transisi halus antar lagu)
+        let dom = self.current_ambient_color();
         let (bg_top, bg_bot) = match pal.mode {
             ThemeMode::Dark => (
                 egui::Color32::from_rgb(
@@ -7709,24 +7711,39 @@ impl RampApp {
             full_rect.size(),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                // === TOP BAR MINIMALIS ALA SPOTIFY ===
+                // === TOP BAR MINIMALIS ALA SPOTIFY (ANTI-OVERFLOW) ===
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(24.0, SPACE_MD))
                     .show(ui, |ui| {
+                        let bar_w = ui.available_width();
+                        let left_max_w = (bar_w - 440.0).max(160.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = SPACE_SM;
-                            ui.label(
-                                egui::RichText::new(&track.judul)
-                                    .strong()
-                                    .size(16.0)
-                                    .color(pal.text_primary),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(left_max_w, 26.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&track.judul)
+                                                .strong()
+                                                .size(16.0)
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("•  {}", track.artis))
+                                                .size(13.5)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ramp_quality_badge(ui, track.quality, pal, false);
+                                },
                             );
-                            ui.label(
-                                egui::RichText::new(format!("•  {}", track.artis))
-                                    .size(13.5)
-                                    .color(pal.text_secondary),
-                            );
-                            ramp_quality_badge(ui, track.quality, pal, false);
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -7801,9 +7818,9 @@ impl RampApp {
                                     egui::vec2(col_w, avail.y),
                                     egui::Layout::top_down(egui::Align::LEFT),
                                     |ui| {
-                                        // Baris kontrol lirik ringkas
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                        // Baris kontrol lirik ringkas (wrapped agar tidak terpotong)
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                                             if !self.lyrics.is_empty() {
                                                 ui.label(
                                                     egui::RichText::new(format!(
@@ -8097,9 +8114,23 @@ impl RampApp {
                                                         desired_center_y =
                                                             Some((y_start + y_end) * 0.5);
                                                     }
-                                                    if resp.clicked() {
-                                                        if let Some(t) = line.time_sec {
-                                                            seek_to_lyric = Some(t);
+                                                    if line.time_sec.is_some() {
+                                                        if resp.hovered() {
+                                                            ui.ctx().set_cursor_icon(
+                                                                egui::CursorIcon::PointingHand,
+                                                            );
+                                                            ui.painter().rect_filled(
+                                                                resp.rect.expand2(egui::vec2(8.0, 4.0)),
+                                                                egui::Rounding::same(8.0),
+                                                                egui::Color32::from_rgba_unmultiplied(
+                                                                    255, 255, 255, 16,
+                                                                ),
+                                                            );
+                                                        }
+                                                        if resp.clicked() {
+                                                            if let Some(t) = line.time_sec {
+                                                                seek_to_lyric = Some(t);
+                                                            }
                                                         }
                                                     }
                                                     ui.add_space(14.0);
@@ -8118,13 +8149,15 @@ impl RampApp {
                                                 self.lyrics_manual_until = time_now + 4.0;
                                             }
                                             if auto_follow {
+                                                let max_off = (out.content_size.y
+                                                    - out.inner_rect.height())
+                                                .max(0.0);
                                                 if let Some(cy) = desired_center_y {
-                                                    let max_off = (out.content_size.y
-                                                        - out.inner_rect.height())
-                                                    .max(0.0);
                                                     self.lyrics_target_y = (cy
                                                         - out.inner_rect.height() * 0.42)
                                                         .clamp(0.0, max_off);
+                                                } else {
+                                                    self.lyrics_target_y = 0.0;
                                                 }
                                                 let diff =
                                                     self.lyrics_target_y - self.lyrics_scroll_y;
@@ -8132,7 +8165,8 @@ impl RampApp {
                                                     self.lyrics_scroll_y = self.lyrics_target_y;
                                                 } else {
                                                     self.lyrics_scroll_y +=
-                                                        diff * (7.5 * dt).min(1.0);
+                                                        diff * (8.5 * dt).min(1.0);
+                                                    ctx.request_repaint();
                                                 }
                                             } else {
                                                 self.lyrics_scroll_y = out.state.offset.y;
@@ -8202,6 +8236,7 @@ impl RampApp {
                                         .inner_margin(egui::Margin::same(SPACE_LG))
                                         .show(ui, |ui| {
                                             ui.set_width(card_w - SPACE_LG * 2.0);
+                                            ui.set_min_height(148.0);
                                             ui.label(
                                                 egui::RichText::new(tr(
                                                     lang,
@@ -8213,42 +8248,51 @@ impl RampApp {
                                                 .color(pal.text_primary),
                                             );
                                             ui.add_space(SPACE_SM);
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{}: {}",
-                                                    tr(lang, "Artis", "Artist"),
-                                                    track.artis
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "{}: {}",
+                                                        tr(lang, "Artis", "Artist"),
+                                                        track.artis
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
                                             );
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{}: {} {}",
-                                                    tr(lang, "Album", "Album"),
-                                                    track.album,
-                                                    track
-                                                        .tahun
-                                                        .map(|y| format!("({})", y))
-                                                        .unwrap_or_default()
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "{}: {} {}",
+                                                        tr(lang, "Album", "Album"),
+                                                        track.album,
+                                                        track
+                                                            .tahun
+                                                            .map(|y| format!("({})", y))
+                                                            .unwrap_or_default()
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
                                             );
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{}: {}  •  {}x {}",
-                                                    tr(lang, "Genre", "Genre"),
-                                                    if track.genre.is_empty() {
-                                                        "-"
-                                                    } else {
-                                                        &track.genre
-                                                    },
-                                                    play_count,
-                                                    tr(lang, "diputar", "plays")
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "{}: {}  •  {}x {}",
+                                                        tr(lang, "Genre", "Genre"),
+                                                        if track.genre.is_empty() {
+                                                            "-"
+                                                        } else {
+                                                            &track.genre
+                                                        },
+                                                        play_count,
+                                                        tr(lang, "diputar", "plays")
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
                                             );
                                             ui.add_space(SPACE_SM);
                                             ui.horizontal(|ui| {
@@ -8309,6 +8353,7 @@ impl RampApp {
                                         .inner_margin(egui::Margin::same(SPACE_LG))
                                         .show(ui, |ui| {
                                             ui.set_width(card_w - SPACE_LG * 2.0);
+                                            ui.set_min_height(148.0);
                                             ui.label(
                                                 egui::RichText::new(tr(
                                                     lang,
@@ -8320,20 +8365,26 @@ impl RampApp {
                                                 .color(pal.text_primary),
                                             );
                                             ui.add_space(SPACE_SM);
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{}: {}  •  {}",
-                                                    tr(lang, "Format", "Format"),
-                                                    track.format_audio,
-                                                    track.file_size_str()
-                                                ))
-                                                .size(12.5)
-                                                .color(pal.text_secondary),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(track.tech_spec_full())
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "{}: {}  •  {}",
+                                                        tr(lang, "Format", "Format"),
+                                                        track.format_audio,
+                                                        track.file_size_str()
+                                                    ))
                                                     .size(12.5)
                                                     .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(track.tech_spec_full())
+                                                        .size(12.5)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
                                             );
                                             ui.add_space(SPACE_SM);
                                             ui.horizontal(|ui| {
@@ -8383,7 +8434,11 @@ impl RampApp {
                     NowPlayingMode::Vinyl
                     | NowPlayingMode::VuMeter
                     | NowPlayingMode::Spectrum => {
-                        self.render_now_playing(ui, ctx, is_playing, pal);
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(24.0, SPACE_MD))
+                            .show(ui, |ui| {
+                                self.render_now_playing(ui, ctx, is_playing, pal);
+                            });
                     }
                 }
             },
