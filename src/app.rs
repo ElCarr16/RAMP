@@ -186,6 +186,7 @@ pub struct RampApp {
     language: AppLanguage,
     settings_cat: u8,
     last_listen_save_secs: u64,
+    pending_restore_track: Option<(PathBuf, f32)>,
 
     // Navigasi & Pencarian
     tab_aktif: NavTab,
@@ -299,6 +300,12 @@ impl RampApp {
             .filter(|p| p.is_dir())
             .collect();
 
+        let pending_restore_track = cfg
+            .last_played_path
+            .clone()
+            .map(|p| (p, cfg.last_played_pos_secs))
+            .or_else(|| cfg.recently_played.first().cloned().map(|p| (p, 0.0)));
+
         let mut app = Self {
             _stream,
             sink,
@@ -400,6 +407,7 @@ impl RampApp {
             language: cfg.language,
             settings_cat: 0,
             last_listen_save_secs: cfg.total_listening_secs,
+            pending_restore_track,
             tab_aktif: NavTab::SemuaLagu,
             grup_dipilih: None,
             folder_tree_mode: false,
@@ -451,6 +459,7 @@ impl RampApp {
                 load_library_cache(&library_cache_path(), &app.daftar_folder)
             {
                 app.terapkan_hasil_scan(cached_tracks, false);
+                app.try_restore_last_played(ctx);
                 app.status = format!(
                     "{} lagu dimuat instan ({} Hi-Res, {} SQ) • Klik ↻ untuk pindai ulang",
                     app.playlist.len(),
@@ -465,8 +474,27 @@ impl RampApp {
         app
     }
 
-    fn simpan_config(&self) {
-        let cfg = Config {
+    fn build_config(&self) -> Config {
+        let last_played_path = self
+            .index_aktif
+            .and_then(|i| self.playlist.get(i))
+            .map(|t| t.path.clone())
+            .or_else(|| {
+                self.pending_restore_track
+                    .as_ref()
+                    .map(|(p, _)| p.clone())
+            });
+        let last_played_pos_secs = if self.index_aktif.is_some() {
+            self.sedang_seek
+                .unwrap_or_else(|| self.sink.get_pos().as_secs_f32())
+        } else {
+            self.pending_restore_track
+                .as_ref()
+                .map(|(_, s)| *s)
+                .unwrap_or(0.0)
+        };
+
+        Config {
             daftar_folder: self.daftar_folder.clone(),
             volume: self.volume,
             shuffle: self.shuffle,
@@ -492,9 +520,60 @@ impl RampApp {
             enable_seek_wave: self.enable_seek_wave,
             micro_fade_in: self.micro_fade_in,
             language: self.language,
-        };
+            last_played_path,
+            last_played_pos_secs,
+        }
+    }
 
+    fn simpan_config(&self) {
+        let cfg = self.build_config();
         let _ = self.config_tx.send((config_file_path(), cfg));
+    }
+
+    fn try_restore_last_played(&mut self, ctx: &egui::Context) {
+        if self.index_aktif.is_some() || self.playlist.is_empty() {
+            return;
+        }
+        let Some((path, pos_secs)) = self.pending_restore_track.take() else {
+            return;
+        };
+        let Some(index) = self.playlist.iter().position(|t| t.path == path) else {
+            return;
+        };
+        let track = self.playlist[index].clone();
+        if let Ok(source) = SymphoniaFileSource::open(&track.path) {
+            self.sink.clear();
+            self.meter.reset();
+            self.apply_effective_volume();
+            self.sink.set_speed(self.playback_speed);
+            let metered = MeterSource::new_with_fade(
+                source,
+                self.meter.clone(),
+                self.dsp_handle.clone(),
+                self.micro_fade_in,
+            );
+            self.sink.append(metered);
+            self.sink.pause();
+            let dur_s = track.durasi.as_secs_f32();
+            if pos_secs > 0.5 && (dur_s <= 0.0 || pos_secs < dur_s - 1.0) {
+                let _ = self.sink.try_seek(Duration::from_secs_f32(pos_secs));
+            }
+            self.index_aktif = Some(index);
+            self.sedang_seek = None;
+            if let Some(pos) = self.play_queue.iter().position(|&i| i == index) {
+                self.queue_pos = Some(pos);
+            }
+            self.sync_replay_gain_for_active();
+            if let Some(om) = self.os_media.as_mut() {
+                om.update_metadata(&track.judul, &track.artis, &track.album, track.durasi, None);
+                om.update_playback(false, true, Duration::from_secs_f32(pos_secs.max(0.0)));
+            }
+            self.art_rx = Some(spawn_now_playing_art(track.path.clone(), ctx.clone()));
+            self.status = format!(
+                "{} — {} [{}]",
+                track.artis, track.judul, track.tech_spec_short
+            );
+        }
     }
 
     fn apply_dsp_change(&mut self, save: bool) {
@@ -864,6 +943,7 @@ impl RampApp {
             if let Some(tracks) = finished_tracks {
                 self.scan_rx = None;
                 self.terapkan_hasil_scan(tracks, true);
+                self.try_restore_last_played(ctx);
             }
         }
 
@@ -14960,7 +15040,14 @@ impl eframe::App for RampApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.simpan_config();
+        let cfg = self.build_config();
+        let path = config_file_path();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+            let _ = fs::write(&path, json);
+        }
     }
 }
 

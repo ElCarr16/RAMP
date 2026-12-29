@@ -282,6 +282,8 @@ pub struct Config {
     pub enable_seek_wave: bool,
     pub micro_fade_in: bool,
     pub language: AppLanguage,
+    pub last_played_path: Option<PathBuf>,
+    pub last_played_pos_secs: f32,
 }
 
 impl Default for Config {
@@ -312,6 +314,8 @@ impl Default for Config {
             enable_seek_wave: true,
             micro_fade_in: true,
             language: AppLanguage::Indonesian,
+            last_played_path: None,
+            last_played_pos_secs: 0.0,
         }
     }
 }
