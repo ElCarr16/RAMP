@@ -367,25 +367,29 @@ pub fn ramp_quality_badge(
     };
 
     let font_size = if compact { 9.0 } else { 10.0 };
-    let pad = if compact {
-        egui::Margin::symmetric(5.0, 1.5)
-    } else {
-        egui::Margin::symmetric(7.0, 2.5)
-    };
-
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(egui::Stroke::new(1.0_f32, border))
-        .rounding(egui::Rounding::same(5.0))
-        .inner_margin(pad)
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .strong()
-                    .size(font_size)
-                    .color(fg),
-            );
-        });
+    let pad_x = if compact { 6.0 } else { 8.0 };
+    let badge_h = if compact { 16.0 } else { 20.0 };
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(font_size),
+        fg,
+    );
+    let badge_w = (galley.size().x + pad_x * 2.0).ceil();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(badge_w, badge_h), egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        egui::Rounding::same(5.0),
+        bg,
+        egui::Stroke::new(1.0_f32, border),
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
 }
 
 /// Pill telemetri audio kaca yang terukur presisi & tepat berada di tengah

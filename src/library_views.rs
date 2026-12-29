@@ -142,6 +142,7 @@ pub fn render_library_tracks(
                 .max(160.0);
             let total_rows = visible_indices.len().div_ceil(cols);
 
+            ui.spacing_mut().item_spacing.y = gap_y;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_compact_cols_scroll")
                 .auto_shrink([false, false])
@@ -251,13 +252,15 @@ pub fn render_library_tracks(
         // === LEVEL 2: DAFTAR 1 BARIS RINGKAS ===
         ListViewMode::CompactList => {
             let row_h = 34.0;
+            let gap_y = 4.0;
             let total = visible_indices.len();
 
+            ui.spacing_mut().item_spacing.y = gap_y;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_compact_list_scroll")
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, total, |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = gap_y;
                     let full_w = (ui.available_width() - 10.0).max(200.0);
 
                     for pos in range {
@@ -269,7 +272,7 @@ pub fn render_library_tracks(
                         let is_fav = favorites.contains(&track.path);
 
                         let (rect, resp) = ui
-                            .allocate_exact_size(egui::vec2(full_w, row_h - 2.0), egui::Sense::click());
+                            .allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::click());
                         if active {
                             ui.painter().rect(
                                 rect,
@@ -371,15 +374,17 @@ pub fn render_library_tracks(
         // === LEVEL 4: DAFTAR + THUMBNAIL COVER 56x56 ===
         ListViewMode::CoverList => {
             let z_offset = (zoom_visual - 3.0).clamp(-0.6, 0.6);
-            let row_h = (74.0 + z_offset * 12.0).round();
-            let art_d = (54.0 + z_offset * 8.0).round().clamp(44.0, 62.0);
+            let row_h = (68.0 + z_offset * 12.0).round();
+            let gap_y = 6.0;
+            let art_d = (52.0 + z_offset * 8.0).round().clamp(44.0, 60.0);
             let total = visible_indices.len();
 
+            ui.spacing_mut().item_spacing.y = gap_y;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_cover_list_scroll")
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, total, |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = gap_y;
                     let full_w = (ui.available_width() - 10.0).max(240.0);
 
                     for pos in range {
@@ -391,7 +396,7 @@ pub fn render_library_tracks(
                         let is_fav = favorites.contains(&track.path);
 
                         let (rect, resp) = ui
-                            .allocate_exact_size(egui::vec2(full_w, row_h - 6.0), egui::Sense::click());
+                            .allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::click());
                         let fill = if active {
                             accent.soft_bg(pal.mode)
                         } else if resp.hovered() {
@@ -552,6 +557,7 @@ pub fn render_library_tracks(
             let card_h = card_w + extra_h;
             let total_rows = visible_indices.len().div_ceil(cols);
 
+            ui.spacing_mut().item_spacing.y = gap;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_track_grid_scroll")
                 .auto_shrink([false, false])
@@ -798,16 +804,18 @@ pub fn render_library_categories(
                 1usize
             };
             let gap = 10.0;
-            let row_h = 38.0;
+            let gap_y = 4.0;
+            let row_h = 36.0;
             let avail_w = (ui.available_width() - 12.0).max(220.0);
             let cell_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
             let total_rows = groups.len().div_ceil(cols);
 
+            ui.spacing_mut().item_spacing.y = gap_y;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_cat_compact_scroll")
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, total_rows, |ui, row_range| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = gap_y;
                     for r_i in row_range {
                         let start = r_i * cols;
                         let end = (start + cols).min(groups.len());
@@ -815,7 +823,7 @@ pub fn render_library_categories(
                             ui.spacing_mut().item_spacing.x = gap;
                             for card in &groups[start..end] {
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(cell_w, row_h - 4.0),
+                                    egui::vec2(cell_w, row_h),
                                     egui::Sense::click(),
                                 );
                                 let hovered = resp.hovered();
@@ -888,18 +896,20 @@ pub fn render_library_categories(
 
         // Daftar Kategori + Thumbnail Cover 52x52
         ListViewMode::CoverList => {
-            let row_h = 68.0;
+            let row_h = 64.0;
+            let gap_y = 6.0;
             let total = groups.len();
+            ui.spacing_mut().item_spacing.y = gap_y;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_cat_cover_list_scroll")
                 .auto_shrink([false, false])
                 .show_rows(ui, row_h, total, |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = gap_y;
                     let full_w = (ui.available_width() - 10.0).max(220.0);
                     for i in range {
                         let card = &groups[i];
                         let (rect, resp) = ui
-                            .allocate_exact_size(egui::vec2(full_w, row_h - 6.0), egui::Sense::click());
+                            .allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::click());
                         let hovered = resp.hovered();
                         ui.painter().rect(
                             rect,

@@ -1749,6 +1749,7 @@ impl RampApp {
             let mut reorder_swap: Option<(usize, usize)> = None;
             let total_rows = visible_indices.len().div_ceil(cols);
 
+            ui.spacing_mut().item_spacing.y = gap;
             egui::ScrollArea::vertical()
                 .id_salt("ramp_playlists_grid_scroll")
                 .auto_shrink([false, false])
@@ -2172,7 +2173,7 @@ impl RampApp {
 
                                 let total_e = pl.entries.len();
                                 let dur_tag = if total_secs > 0 {
-                                    format!(" • {}", format_total_duration_short(total_secs))
+                                    format!(" • {}", format_total_duration_short(total_secs, lang))
                                 } else {
                                     String::new()
                                 };
@@ -2571,7 +2572,7 @@ impl RampApp {
             |ui| {
                 ui.spacing_mut().item_spacing.x = SPACE_SM;
                 let dur_info = if total_pl_secs > 0 {
-                    format!("  •  {}", format_total_duration_short(total_pl_secs))
+                    format!("  •  {}", format_total_duration_short(total_pl_secs, lang))
                 } else {
                     String::new()
                 };
@@ -2987,10 +2988,12 @@ impl RampApp {
             let mut remove_entry: Option<usize> = None;
             let mut drop_target_pos: Option<usize> = None;
 
-            let scroll_out = egui::ScrollArea::vertical()
-                .id_salt("ramp_playlist_grid_scroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, card_h, total_rows, |ui, row_range| {
+            let scroll_out = {
+                ui.spacing_mut().item_spacing.y = gap;
+                egui::ScrollArea::vertical()
+                    .id_salt("ramp_playlist_grid_scroll")
+                    .auto_shrink([false, false])
+                    .show_rows(ui, card_h, total_rows, |ui, row_range| {
                     ui.spacing_mut().item_spacing.y = gap;
                     for r_i in row_range {
                         let start = r_i * cols;
@@ -3398,7 +3401,8 @@ impl RampApp {
                             }
                         });
                     }
-                });
+                })
+            };
 
             if drag_src.is_some() {
                 if let Some(pp) = pointer_pos {
@@ -3590,10 +3594,11 @@ impl RampApp {
         let mut remove_entry: Option<usize> = None;
         let mut drop_target_pos: Option<usize> = None;
         let row_h = match self.list_view_mode {
-            ListViewMode::CompactList => 42.0,
-            ListViewMode::CoverList => 64.0,
-            _ => 52.0,
+            ListViewMode::CompactList => 40.0,
+            ListViewMode::CoverList => 60.0,
+            _ => 50.0,
         };
+        let row_gap = 6.0;
 
         let drag_src = self.pl_drag_src;
         let pointer_pos = ui.input(|i| {
@@ -3612,27 +3617,29 @@ impl RampApp {
 
         let visible_len = filtered_entry_indices.len();
         let allow_drag = pl_q_low.is_empty();
-        let scroll_out = egui::ScrollArea::vertical()
-            .id_salt("ramp_playlist_detail_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_h, visible_len, |ui, range| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let full_w = (ui.available_width() - 10.0).max(240.0);
+        let scroll_out = {
+            ui.spacing_mut().item_spacing.y = row_gap;
+            egui::ScrollArea::vertical()
+                .id_salt("ramp_playlist_detail_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, visible_len, |ui, range| {
+                    ui.spacing_mut().item_spacing.y = row_gap;
+                    let full_w = (ui.available_width() - 10.0).max(240.0);
 
-                for vis_i in range {
-                    let entry_i = filtered_entry_indices[vis_i];
-                    let entry = &self.user_playlists[pl_idx].entries[entry_i];
-                    let resolved = resolved_vec.get(entry_i).copied().flatten();
-                    let active = resolved.is_some() && self.index_aktif == resolved;
-                    let is_dragged_src = drag_src == Some(entry_i);
+                    for vis_i in range {
+                        let entry_i = filtered_entry_indices[vis_i];
+                        let entry = &self.user_playlists[pl_idx].entries[entry_i];
+                        let resolved = resolved_vec.get(entry_i).copied().flatten();
+                        let active = resolved.is_some() && self.index_aktif == resolved;
+                        let is_dragged_src = drag_src == Some(entry_i);
 
-                    let row_sense = if allow_drag {
-                        egui::Sense::click_and_drag()
-                    } else {
-                        egui::Sense::click()
-                    };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(full_w, row_h - 4.0), row_sense);
+                        let row_sense = if allow_drag {
+                            egui::Sense::click_and_drag()
+                        } else {
+                            egui::Sense::click()
+                        };
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(full_w, row_h), row_sense);
                     let row_hovered = resp.hovered()
                         || pointer_pos.map(|p| rect.contains(p)).unwrap_or(false);
 
@@ -3780,6 +3787,7 @@ impl RampApp {
                         egui::vec2(title_w, 36.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_min_width(title_w);
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if let Some(ti) = resolved {
                                 if let Some(t) = self.playlist.get(ti) {
@@ -4177,7 +4185,8 @@ impl RampApp {
                         }
                     }
                 }
-            });
+            })
+        };
 
         // Auto-scroll halus saat menyeret lagu ke tepi atas/bawah daftar playlist panjang
         if drag_src.is_some() {
@@ -14260,12 +14269,13 @@ impl eframe::App for RampApp {
                                             .vertical_scroll_offset(target_row as f32 * ROW_HEIGHT);
                                     }
 
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     scroll.show_rows(
                                         ui,
                                         ROW_HEIGHT - 2.0,
                                         total_rows,
                                         |ui, row_range| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.spacing_mut().item_spacing.y = 3.0;
                                             let full_row_w =
                                                 (ui.available_width() - 8.0).max(220.0);
 
@@ -14950,15 +14960,15 @@ impl eframe::App for RampApp {
     }
 }
 
-fn format_total_duration_short(total_secs: u64) -> String {
+fn format_total_duration_short(total_secs: u64, lang: AppLanguage) -> String {
     let hours = total_secs / 3600;
     let mins = (total_secs % 3600) / 60;
     if hours > 0 {
-        format!("{}j {}m", hours, mins)
+        format!("{}{} {}m", hours, tr(lang, "j", "h"), mins)
     } else if mins > 0 {
         format!("{}m", mins)
     } else {
-        format!("{}d", total_secs)
+        format!("{}{}", total_secs, tr(lang, "d", "s"))
     }
 }
 
