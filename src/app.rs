@@ -2930,8 +2930,601 @@ impl RampApp {
 
         if matches!(
             self.list_view_mode,
-            ListViewMode::CompactColumns | ListViewMode::SmallGrid | ListViewMode::LargeGrid
+            ListViewMode::SmallGrid | ListViewMode::LargeGrid
         ) {
+            if filtered_entry_indices.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new(tr(
+                            lang,
+                            "Tidak ada lagu yang cocok.",
+                            "No matching tracks.",
+                        ))
+                        .size(13.0)
+                        .color(pal.text_secondary),
+                    );
+                });
+                return;
+            }
+
+            let is_large = self.list_view_mode == ListViewMode::LargeGrid;
+            let gap = SPACE_MD;
+            let avail_w = (ui.available_width() - 14.0).max(200.0);
+            let grid_t = (self.view_zoom_visual - 4.0).clamp(0.0, 1.0);
+            let min_card_w = 138.0 + (214.0 - 138.0) * grid_t;
+            let cols = ((avail_w + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
+            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32)
+                .floor()
+                .max(120.0);
+            let extra_h = 52.0 + 12.0 * grid_t;
+            let card_h = card_w + extra_h;
+            let total_rows = filtered_entry_indices.len().div_ceil(cols);
+
+            let allow_drag = pl_q_low.is_empty();
+            let pointer_pos = ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .or_else(|| i.pointer.interact_pos())
+                    .or_else(|| i.pointer.latest_pos())
+            });
+            if self.pl_drag_src.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.pl_drag_src = None;
+                }
+            }
+            let drag_src = self.pl_drag_src;
+
+            let mut play_idx: Option<usize> = None;
+            let mut play_next_idx: Option<usize> = None;
+            let mut add_queue_idx: Option<usize> = None;
+            let mut toggle_fav_path: Option<PathBuf> = None;
+            let mut add_to_pl_idx: Option<usize> = None;
+            let mut edit_tag_idx: Option<usize> = None;
+            let mut explorer_path: Option<PathBuf> = None;
+            let mut move_to_top: Option<usize> = None;
+            let mut move_to_bottom: Option<usize> = None;
+            let mut remove_entry: Option<usize> = None;
+            let mut drop_target_pos: Option<usize> = None;
+
+            let scroll_out = egui::ScrollArea::vertical()
+                .id_salt("ramp_playlist_grid_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, card_h, total_rows, |ui, row_range| {
+                    ui.spacing_mut().item_spacing.y = gap;
+                    for r_i in row_range {
+                        let start = r_i * cols;
+                        let end = (start + cols).min(filtered_entry_indices.len());
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for &entry_i in &filtered_entry_indices[start..end] {
+                                let entry = &self.user_playlists[pl_idx].entries[entry_i];
+                                let resolved = resolved_vec.get(entry_i).copied().flatten();
+                                let active = resolved.is_some() && self.index_aktif == resolved;
+                                let is_dragged_src = drag_src == Some(entry_i);
+
+                                let card_sense = if allow_drag {
+                                    egui::Sense::click_and_drag()
+                                } else {
+                                    egui::Sense::click()
+                                };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(egui::vec2(card_w, card_h), card_sense);
+                                let hovered = resp.hovered()
+                                    || pointer_pos.map(|p| rect.contains(p)).unwrap_or(false);
+
+                                if drag_src.is_some() {
+                                    if let Some(pp) = pointer_pos {
+                                        if pp.x >= rect.left() - gap * 0.5
+                                            && pp.x <= rect.right() + gap * 0.5
+                                            && pp.y >= rect.top() - gap * 0.5
+                                            && pp.y <= rect.bottom() + gap * 0.5
+                                        {
+                                            let insert_after = pp.x > rect.center().x;
+                                            drop_target_pos = Some(if insert_after {
+                                                entry_i + 1
+                                            } else {
+                                                entry_i
+                                            });
+                                            let line_x = if insert_after {
+                                                rect.right() + gap * 0.45
+                                            } else {
+                                                rect.left() - gap * 0.45
+                                            };
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(line_x, rect.top() + 6.0),
+                                                    egui::pos2(line_x, rect.bottom() - 6.0),
+                                                ],
+                                                egui::Stroke::new(3.0_f32, acc_fill),
+                                            );
+                                            ui.painter().circle_filled(
+                                                egui::pos2(line_x, rect.top() + 6.0),
+                                                4.0,
+                                                acc_fill,
+                                            );
+                                        }
+                                    }
+                                }
+
+                                if allow_drag && resp.drag_started() {
+                                    self.pl_drag_src = Some(entry_i);
+                                    self.pl_track_order_label = "Urutan Kustom";
+                                }
+
+                                let fill = if is_dragged_src || active {
+                                    self.accent.soft_bg(pal.mode)
+                                } else if hovered && drag_src.is_none() {
+                                    pal.glass_card_hover
+                                } else {
+                                    pal.glass_card
+                                };
+                                let border = if is_dragged_src {
+                                    acc_fill
+                                } else if active || hovered {
+                                    self.accent.border_tint(pal.mode)
+                                } else {
+                                    pal.glass_border
+                                };
+                                ui.painter().rect(
+                                    rect,
+                                    egui::Rounding::same(12.0),
+                                    fill,
+                                    egui::Stroke::new(
+                                        if is_dragged_src { 1.6_f32 } else { 1.0_f32 },
+                                        border,
+                                    ),
+                                );
+                                paint_glass_specular_top(ui.painter(), rect, 12.0, pal);
+
+                                let pad = if is_large { 10.0 } else { 8.0 };
+                                let art_size = card_w - pad * 2.0;
+                                let art_rect = egui::Rect::from_min_size(
+                                    rect.min + egui::vec2(pad, pad),
+                                    egui::vec2(art_size, art_size),
+                                );
+
+                                let track_opt = resolved.and_then(|ti| self.playlist.get(ti));
+                                let is_fav = track_opt
+                                    .map(|t| self.favorites.contains(&t.path))
+                                    .unwrap_or(false);
+
+                                if let Some(t) = track_opt {
+                                    if let Some(tex) = self.thumb_cache.get_or_request(&t.path) {
+                                        paint_cover_in_rect(ui, art_rect, tex, 9.0);
+                                        ui.painter().rect_stroke(
+                                            art_rect,
+                                            egui::Rounding::same(9.0),
+                                            egui::Stroke::new(
+                                                if active { 1.8_f32 } else { 1.0_f32 },
+                                                if active { acc_fill } else { pal.glass_divider },
+                                            ),
+                                        );
+                                    } else {
+                                        paint_empty_cover_placeholder(
+                                            ui.painter(),
+                                            art_rect,
+                                            false,
+                                            self.accent,
+                                            pal,
+                                            9.0,
+                                        );
+                                    }
+
+                                    if t.quality == QualityTier::HiRes {
+                                        let b_rect = egui::Rect::from_min_size(
+                                            egui::pos2(art_rect.right() - 42.0, art_rect.top() + 6.0),
+                                            egui::vec2(36.0, 15.0),
+                                        );
+                                        let gold = egui::Color32::from_rgb(240, 194, 88);
+                                        ui.painter().rect(
+                                            b_rect,
+                                            egui::Rounding::same(4.0),
+                                            egui::Color32::from_rgba_unmultiplied(16, 13, 6, 218),
+                                            egui::Stroke::new(1.0_f32, gold),
+                                        );
+                                        ui.painter().text(
+                                            b_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "HI-RES",
+                                            egui::FontId::proportional(8.0),
+                                            gold,
+                                        );
+                                    }
+
+                                    if is_large {
+                                        let pill_txt =
+                                            format!("{} • {}", t.durasi_str, t.format_audio);
+                                        let pill_w = 78.0;
+                                        let pill_r = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                art_rect.right() - pill_w - 6.0,
+                                                art_rect.bottom() - 22.0,
+                                            ),
+                                            egui::vec2(pill_w, 16.0),
+                                        );
+                                        ui.painter().rect(
+                                            pill_r,
+                                            egui::Rounding::same(6.0),
+                                            egui::Color32::from_rgba_unmultiplied(10, 14, 22, 200),
+                                            egui::Stroke::new(
+                                                1.0_f32,
+                                                egui::Color32::from_rgba_unmultiplied(
+                                                    255, 255, 255, 40,
+                                                ),
+                                            ),
+                                        );
+                                        ui.painter().text(
+                                            pill_r.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            pill_txt,
+                                            egui::FontId::monospace(8.5),
+                                            egui::Color32::from_rgb(242, 246, 255),
+                                        );
+                                    }
+                                } else {
+                                    paint_empty_cover_placeholder(
+                                        ui.painter(),
+                                        art_rect,
+                                        false,
+                                        self.accent,
+                                        pal,
+                                        9.0,
+                                    );
+                                }
+
+                                let mut heart_clicked = false;
+                                let text_area = egui::Rect::from_min_max(
+                                    egui::pos2(rect.left() + pad, art_rect.bottom() + 7.0),
+                                    rect.max - egui::vec2(pad, 6.0),
+                                );
+                                let mut child = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(text_area)
+                                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                                );
+                                child.set_clip_rect(text_area.intersect(ui.clip_rect()));
+                                child.spacing_mut().item_spacing.y = 2.0;
+
+                                let judul_str = track_opt
+                                    .map(|t| t.judul.as_str())
+                                    .unwrap_or_else(|| {
+                                        if entry.judul.is_empty() {
+                                            entry.file_name.as_str()
+                                        } else {
+                                            entry.judul.as_str()
+                                        }
+                                    });
+                                let sub_str = if let Some(t) = track_opt {
+                                    if is_large {
+                                        format!("{} — {}", t.artis, t.album)
+                                    } else {
+                                        t.artis.clone()
+                                    }
+                                } else {
+                                    tr(lang, "Tidak ditemukan", "Missing").to_string()
+                                };
+
+                                child.horizontal(|ui| {
+                                    if active {
+                                        ramp_animated_eq(ui, is_playing, now, self.accent, pal);
+                                        ui.add_space(4.0);
+                                    }
+                                    let title_w = if is_large && track_opt.is_some() {
+                                        (ui.available_width() - 24.0).max(40.0)
+                                    } else {
+                                        ui.available_width()
+                                    };
+                                    ui.allocate_ui(egui::vec2(title_w, 18.0), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(judul_str)
+                                                    .strong()
+                                                    .size(if is_large { 13.5 } else { 12.0 })
+                                                    .color(if active {
+                                                        acc_txt
+                                                    } else {
+                                                        pal.text_primary
+                                                    }),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    if is_large
+                                        && track_opt.is_some()
+                                        && ramp_heart_button(ui, is_fav, 20.0, pal, lang).clicked()
+                                    {
+                                        heart_clicked = true;
+                                    }
+                                });
+
+                                child.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(sub_str)
+                                            .size(if is_large { 11.0 } else { 10.5 })
+                                            .color(if hovered {
+                                                acc_txt
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    )
+                                    .truncate(),
+                                );
+
+                                resp.context_menu(|ui| {
+                                    ui.set_min_width(196.0);
+                                    if let Some(ti) = resolved {
+                                        if let Some(t) = self.playlist.get(ti) {
+                                            let is_fav_menu = self.favorites.contains(&t.path);
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "▶  Putar Sekarang",
+                                                    "▶  Play Now",
+                                                ))
+                                                .clicked()
+                                            {
+                                                play_idx = Some(ti);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "⏭  Putar Berikutnya",
+                                                    "⏭  Play Next",
+                                                ))
+                                                .clicked()
+                                            {
+                                                play_next_idx = Some(ti);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "+  Tambah ke Antrean",
+                                                    "+  Add to Queue",
+                                                ))
+                                                .clicked()
+                                            {
+                                                add_queue_idx = Some(ti);
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui
+                                                .button(if is_fav_menu {
+                                                    tr(
+                                                        lang,
+                                                        "♥  Hapus dari Favorit",
+                                                        "♥  Remove from Favorites",
+                                                    )
+                                                } else {
+                                                    tr(
+                                                        lang,
+                                                        "♡  Tambah ke Favorit",
+                                                        "♡  Add to Favorites",
+                                                    )
+                                                })
+                                                .clicked()
+                                            {
+                                                toggle_fav_path = Some(t.path.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "⊕  Tambah ke Playlist Lain...",
+                                                    "⊕  Add to Another Playlist...",
+                                                ))
+                                                .clicked()
+                                            {
+                                                add_to_pl_idx = Some(ti);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "🏷  Edit Tag & Cover...",
+                                                    "🏷  Edit Tags & Cover...",
+                                                ))
+                                                .clicked()
+                                            {
+                                                edit_tag_idx = Some(ti);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(tr(
+                                                    lang,
+                                                    "📂  Buka di File Explorer",
+                                                    "📂  Open in File Explorer",
+                                                ))
+                                                .clicked()
+                                            {
+                                                explorer_path = Some(t.path.clone());
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                        }
+                                    }
+                                    if entry_i > 0
+                                        && ui
+                                            .button(tr(
+                                                lang,
+                                                "⤒  Pindah ke Paling Atas",
+                                                "⤒  Move to Top",
+                                            ))
+                                            .clicked()
+                                    {
+                                        move_to_top = Some(entry_i);
+                                        ui.close_menu();
+                                    }
+                                    if entry_i + 1 < total_entries
+                                        && ui
+                                            .button(tr(
+                                                lang,
+                                                "⤓  Pindah ke Paling Bawah",
+                                                "⤓  Move to Bottom",
+                                            ))
+                                            .clicked()
+                                    {
+                                        move_to_bottom = Some(entry_i);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .button(
+                                            egui::RichText::new(tr(
+                                                lang,
+                                                "🗑  Hapus dari Playlist",
+                                                "🗑  Remove from Playlist",
+                                            ))
+                                            .color(pal.danger_red),
+                                        )
+                                        .clicked()
+                                    {
+                                        remove_entry = Some(entry_i);
+                                        ui.close_menu();
+                                    }
+                                });
+
+                                if heart_clicked {
+                                    if let Some(t) = track_opt {
+                                        toggle_fav_path = Some(t.path.clone());
+                                    }
+                                } else if drag_src.is_none() && resp.clicked() {
+                                    if let Some(ti) = resolved {
+                                        play_idx = Some(ti);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+
+            if drag_src.is_some() {
+                if let Some(pp) = pointer_pos {
+                    let vp = scroll_out.inner_rect;
+                    let edge = 38.0_f32;
+                    let speed = if pp.y < vp.top() + edge && pp.y >= vp.top() - 24.0 {
+                        let k = ((vp.top() + edge - pp.y) / edge).clamp(0.0, 1.0);
+                        Some(9.0 * k)
+                    } else if pp.y > vp.bottom() - edge && pp.y <= vp.bottom() + 24.0 {
+                        let k = ((pp.y - (vp.bottom() - edge)) / edge).clamp(0.0, 1.0);
+                        Some(-9.0 * k)
+                    } else {
+                        None
+                    };
+                    if let Some(dy) = speed {
+                        let mut st = scroll_out.state;
+                        st.offset.y = (st.offset.y - dy).max(0.0);
+                        st.store(ctx, scroll_out.id);
+                    }
+                }
+            }
+
+            if let Some(src) = self.pl_drag_src {
+                if let Some(pp) = pointer_pos {
+                    if let Some(ent) = self.user_playlists[pl_idx].entries.get(src) {
+                        let label_txt = if !ent.judul.is_empty() {
+                            ent.judul.as_str()
+                        } else {
+                            ent.file_name.as_str()
+                        };
+                        egui::Area::new(egui::Id::new("ramp_pl_grid_drag_ghost"))
+                            .order(egui::Order::Tooltip)
+                            .interactable(false)
+                            .fixed_pos(pp + egui::vec2(14.0, -14.0))
+                            .show(ctx, |ui| {
+                                egui::Frame::none()
+                                    .fill(pal.glass_modal)
+                                    .stroke(egui::Stroke::new(1.2_f32, acc_fill))
+                                    .rounding(egui::Rounding::same(10.0))
+                                    .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("⋮⋮  {}", label_txt))
+                                                .strong()
+                                                .size(12.0)
+                                                .color(pal.text_primary),
+                                        );
+                                    });
+                            });
+                    }
+                }
+
+                if ui.input(|i| i.pointer.any_released()) {
+                    let entries = &mut self.user_playlists[pl_idx].entries;
+                    let resolved_drop = drop_target_pos.or_else(|| {
+                        pointer_pos.map(|pp| {
+                            if pp.y <= scroll_out.inner_rect.top() {
+                                0
+                            } else {
+                                entries.len()
+                            }
+                        })
+                    });
+                    if let Some(target) = resolved_drop {
+                        if src < entries.len() && target != src && target != src + 1 {
+                            let item = entries.remove(src);
+                            let dst = if target > src { target - 1 } else { target };
+                            entries.insert(dst.min(entries.len()), item);
+                            self.pl_track_order_label = "Urutan Kustom";
+                            self.playlist_cache_dirty = true;
+                            self.simpan_config();
+                        }
+                    }
+                    self.pl_drag_src = None;
+                }
+            }
+
+            if let Some(p) = toggle_fav_path {
+                self.toggle_favorite_path(p);
+            }
+            if let Some(ti) = add_to_pl_idx {
+                self.add_to_playlist_track = Some(ti);
+            }
+            if let Some(ti) = edit_tag_idx {
+                self.open_tag_editor(ti);
+            }
+            if let Some(p) = explorer_path {
+                self.open_track_in_explorer(&p, now);
+            }
+            if let Some(i) = move_to_top {
+                if i > 0 && i < self.user_playlists[pl_idx].entries.len() {
+                    let item = self.user_playlists[pl_idx].entries.remove(i);
+                    self.user_playlists[pl_idx].entries.insert(0, item);
+                    self.pl_track_order_label = "Urutan Kustom";
+                    self.playlist_cache_dirty = true;
+                    self.simpan_config();
+                }
+            } else if let Some(i) = move_to_bottom {
+                let len = self.user_playlists[pl_idx].entries.len();
+                if i + 1 < len {
+                    let item = self.user_playlists[pl_idx].entries.remove(i);
+                    self.user_playlists[pl_idx].entries.push(item);
+                    self.pl_track_order_label = "Urutan Kustom";
+                    self.playlist_cache_dirty = true;
+                    self.simpan_config();
+                }
+            } else if let Some(re) = remove_entry {
+                if re < self.user_playlists[pl_idx].entries.len() {
+                    self.user_playlists[pl_idx].entries.remove(re);
+                    self.playlist_cache_dirty = true;
+                    self.simpan_config();
+                }
+            } else if let Some(ti) = play_next_idx {
+                self.queue_play_next(ti, now);
+            } else if let Some(ti) = add_queue_idx {
+                self.queue_append_track(ti, now);
+            } else if let Some(ti) = play_idx {
+                self.putar_dengan_konteks(ctx, ti, filtered_playable);
+                self.playing_source_tab = Some(NavTab::Playlist);
+                self.playing_source_playlist = Some(pl_idx);
+                self.playing_source_group = None;
+            }
+            return;
+        }
+
+        if self.list_view_mode == ListViewMode::CompactColumns {
             if filtered_playable.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
