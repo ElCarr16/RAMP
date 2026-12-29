@@ -424,6 +424,32 @@ fn jp_segmenter() -> Option<&'static lindera::segmenter::Segmenter> {
     .as_ref()
 }
 
+fn katakana_to_natural_romaji(katakana: &str) -> String {
+    use wana_kana::ConvertJapanese;
+    // Ubah Katakana -> Hiragana dulu agar wana_kana menghasilkan huruf kecil & aturan hiragana konsisten
+    let hira = katakana.to_hiragana();
+    let raw = hira.to_romaji();
+    // Ganti tanda vokal panjang 'ー' (atau '-') dengan pengulangan huruf vokal sebelumnya
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_vowel: Option<char> = None;
+    for ch in raw.chars() {
+        if ch == 'ー' || ch == '-' {
+            if let Some(v) = prev_vowel {
+                out.push(v);
+                continue;
+            }
+        }
+        let lc = ch.to_ascii_lowercase();
+        if matches!(lc, 'a' | 'i' | 'u' | 'e' | 'o') {
+            prev_vowel = Some(lc);
+        } else if !lc.is_ascii_alphabetic() {
+            prev_vowel = None;
+        }
+        out.push(lc);
+    }
+    out
+}
+
 /// Konversi kalimat Jepang (Kanji + Hiragana + Katakana) menjadi Romaji 100% offline via IPADIC + wana_kana
 pub fn to_romaji_japanese(text: &str) -> String {
     use std::borrow::Cow;
@@ -435,11 +461,11 @@ pub fn to_romaji_japanese(text: &str) -> String {
     }
 
     let Some(seg) = jp_segmenter() else {
-        return trimmed.to_romaji();
+        return trimmed.to_romaji().to_lowercase();
     };
 
     let Ok(mut tokens) = seg.segment(Cow::Borrowed(trimmed)) else {
-        return trimmed.to_romaji();
+        return trimmed.to_romaji().to_lowercase();
     };
 
     let mut out = String::new();
@@ -451,18 +477,24 @@ pub fn to_romaji_japanese(text: &str) -> String {
             continue;
         }
         let details = token.details();
-        // Di IPADIC, index 7 adalah bacaan Katakana (mis. "キョウ" untuk "今日")
-        let reading = details
+        let pos = details.first().copied().unwrap_or("");
+        let sub_pos = details.get(1).copied().unwrap_or("");
+
+        // Di IPADIC, index 7 adalah bacaan Katakana, kecuali partikel は ("wa") dan へ ("e")
+        let piece = if pos == "助詞" && surface == "は" {
+            "wa".to_string()
+        } else if pos == "助詞" && surface == "へ" {
+            "e".to_string()
+        } else if let Some(katakana) = details
             .get(7)
             .copied()
-            .filter(|r| !r.is_empty() && *r != "*");
-
-        let piece = if let Some(katakana) = reading {
-            katakana.to_romaji()
+            .filter(|r| !r.is_empty() && *r != "*")
+        {
+            katakana_to_natural_romaji(katakana)
         } else if contains_japanese(&surface) {
-            surface.to_romaji()
+            katakana_to_natural_romaji(&surface)
         } else {
-            surface
+            surface.clone()
         };
 
         let is_close_punct = matches!(
@@ -470,8 +502,12 @@ pub fn to_romaji_japanese(text: &str) -> String {
             "," | "." | "!" | "?" | "。" | "、" | ")" | "]" | "」" | "』" | ":" | ";" | "~" | "…"
         );
         let is_open_punct = matches!(piece.as_str(), "(" | "[" | "「" | "『");
+        // Gabungkan akhiran konjugasi verba/adjektiva agar alami (mis. mawaridashita, aishiteru)
+        let attach_to_prev = pos == "助動詞"
+            || sub_pos == "接尾"
+            || (pos == "助詞" && sub_pos == "接続助詞" && matches!(surface.as_str(), "て" | "で"));
 
-        if !out.is_empty() && !prev_is_punct_or_open && !is_close_punct {
+        if !out.is_empty() && !prev_is_punct_or_open && !is_close_punct && !attach_to_prev {
             out.push(' ');
         }
         out.push_str(&piece);
@@ -479,7 +515,7 @@ pub fn to_romaji_japanese(text: &str) -> String {
     }
 
     if out.is_empty() {
-        trimmed.to_romaji()
+        trimmed.to_romaji().to_lowercase()
     } else {
         out
     }
@@ -689,6 +725,16 @@ mod tests {
             lower.contains("kyou") || lower.contains("tenki"),
             "Unexpected romaji output: {romaji}"
         );
+
+        let particle_romaji = to_romaji_japanese("私は明日へ行く");
+        assert!(
+            particle_romaji.contains(" wa ") && particle_romaji.contains(" e "),
+            "Particle wa/e failed: {particle_romaji}"
+        );
+        assert_eq!(particle_romaji, particle_romaji.to_lowercase());
+
+        let coffee = to_romaji_japanese("コーヒー");
+        assert!(!coffee.contains('-'), "Chouonpu '-' remained: {coffee}");
 
         let lines = vec![
             LyricLine {
